@@ -1,0 +1,81 @@
+name: La Iguana Scheduled Ingest
+
+on:
+  schedule:
+    # Run every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      campaign:
+        description: "Campaign ID in Supabase"
+        required: true
+        default: "presidenciales"
+      platforms:
+        description: "Comma-separated platforms or 'all'"
+        required: true
+        default: "news,x,instagram,tiktok,youtube,facebook"
+      hours:
+        description: "Lookback window in hours"
+        required: true
+        default: "24"
+      max_spend:
+        description: "Hard USD spend cap per run"
+        required: true
+        default: "5.0"
+      dry_run:
+        description: "Dry run (no paid API calls or DB writes)"
+        type: boolean
+        default: false
+      skip_post:
+        description: "Skip classify, rollup, alerts, and reports"
+        type: boolean
+        default: false
+
+concurrency:
+  group: la-iguana-ingest-${{ github.event.inputs.campaign || 'presidenciales' }}
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline wiring self-test
+        run: python3 -m ingest.run --selftest
+
+      - name: Run ingestion pipeline
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
+          ENSEMBLEDATA_KEY: ${{ secrets.ENSEMBLEDATA_KEY }}
+          APIFY_API_KEY: ${{ secrets.APIFY_API_KEY }}
+          BRIGHTDATA_KEY: ${{ secrets.BRIGHTDATA_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          CAMPAIGN="${{ github.event.inputs.campaign || 'presidenciales' }}"
+          PLATFORMS="${{ github.event.inputs.platforms || 'news,x,instagram,tiktok,youtube,facebook' }}"
+          HOURS="${{ github.event.inputs.hours || '24' }}"
+          MAX_SPEND="${{ github.event.inputs.max_spend || '5.0' }}"
+          FLAGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.skip_post }}" = "true" ]; then
+            FLAGS="$FLAGS --skip-post"
+          fi
+          python3 -m ingest.run \
+            --campaign "$CAMPAIGN" \
+            --platforms "$PLATFORMS" \
+            --hours "$HOURS" \
+            --max-spend "$MAX_SPEND" \
+            $FLAGS

@@ -1,0 +1,631 @@
+"""Alert rule evaluator for La Iguana backend workers.
+
+Evaluates active `reglas_alerta` for a campaign against current `figura_metricas`
+and recent `series_diarias`, deduplicating open alerts within 24 hours.
+Python 3 stdlib only.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .models import CampaignContext
+from .supabase_client import SupabaseClient
+from .text_utils import fold, iso_utc
+
+OPEN_ALERT_STATES = {"Nueva", "En revisión"}
+VALID_SEVERITIES = {"Alta", "Media", "Baja"}
+OPERATORS = {
+    ">": lambda a, b: a > b,
+    ">=": lambda a, b: a >= b,
+    "<": lambda a, b: a < b,
+    "<=": lambda a, b: a <= b,
+}
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    raw = ts.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _normalize_metric(rule: dict[str, Any], condicion: dict[str, Any]) -> str | None:
+    raw = fold(str(condicion.get("metrica") or "")).strip()
+    if raw in {"riesgo", "desfavorable", "neto", "menciones"}:
+        return raw
+    if "riesgo" in raw:
+        return "riesgo"
+    if "desfavorable" in raw or "negativ" in raw:
+        return "desfavorable"
+    if "neto" in raw or "sentimiento" in raw:
+        return "neto"
+    if "mencion" in raw or "volumen" in raw:
+        return "menciones"
+
+    tipo = fold(str(rule.get("tipo") or ""))
+    unidad = fold(str(condicion.get("unidad") or ""))
+    if "riesgo" in tipo or "indice" in unidad:
+        return "riesgo"
+    if "desfavorable" in tipo:
+        return "desfavorable"
+    if "sentimiento" in tipo or "neto" in tipo:
+        return "neto"
+    if "volumen" in tipo or "mencion" in tipo:
+        return "menciones"
+    return None
+
+
+def _normalize_operator(metrica: str, condicion: dict[str, Any]) -> str:
+    op = str(condicion.get("operador") or "").strip()
+    if op in OPERATORS:
+        return op
+    return "<" if metrica == "neto" else ">="
+
+
+def _normalize_severity(raw_severity: str | None, value: float, threshold: float) -> str:
+    if raw_severity in VALID_SEVERITIES:
+        return str(raw_severity)
+    # Handle "Según tamaño" or custom values deterministically.
+    denom = max(abs(threshold), 1.0)
+    ratio = abs(value - threshold) / denom
+    if ratio >= 0.35:
+        return "Alta"
+    if ratio >= 0.10:
+        return "Media"
+    return "Baja"
+
+
+def _resolve_target_figures(
+    rule: dict[str, Any],
+    condicion: dict[str, Any],
+    ctx: CampaignContext,
+    metricas_by_figura: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    fig_by_id: dict[str, dict[str, Any]] = {f["id"]: f for f in ctx.figuras if f.get("id")}
+    for fid in metricas_by_figura:
+        if fid not in fig_by_id:
+            fig_by_id[fid] = {"id": fid, "nombre": fid, "relacion": "A observar"}
+
+    if rule.get("figura_id"):
+        fid = str(rule["figura_id"])
+        return [fig_by_id.get(fid, {"id": fid, "nombre": fid, "relacion": "A observar"})]
+
+    alcance = condicion.get("alcance")
+    if isinstance(alcance, dict):
+        figura_ids = alcance.get("figura_ids")
+        if isinstance(figura_ids, list) and figura_ids:
+            return [fig_by_id[fid] for fid in figura_ids if fid in fig_by_id]
+        relaciones = alcance.get("relaciones")
+        if isinstance(relaciones, list) and relaciones:
+            allowed = {fold(str(r)) for r in relaciones}
+            return [
+                f for f in fig_by_id.values() if fold(str(f.get("relacion") or "")) in allowed
+            ]
+    return list(fig_by_id.values())
+
+
+def _select_latest_metrics(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Pick one metric row per figura_id, preferring 30d then 7d then first seen."""
+    priority = {"30d": 0, "7d": 1, "24h": 2}
+    chosen: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        fid = row.get("figura_id")
+        if not fid:
+            continue
+        if fid not in chosen:
+            chosen[fid] = row
+        else:
+            cur_p = priority.get(str(chosen[fid].get("periodo") or ""), 99)
+            new_p = priority.get(str(row.get("periodo") or ""), 99)
+            if new_p < cur_p:
+                chosen[fid] = row
+    return chosen
+
+
+def _group_series_by_figura(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("entidad") != "figura":
+            continue
+        eid = row.get("entidad_id")
+        if not eid:
+            continue
+        grouped.setdefault(str(eid), []).append(row)
+    for eid in grouped:
+        grouped[eid].sort(key=lambda r: str(r.get("fecha") or ""))
+    return grouped
+
+
+def _measure_metric(
+    metrica: str,
+    condicion: dict[str, Any],
+    metrica_row: dict[str, Any] | None,
+    series: list[dict[str, Any]],
+) -> tuple[float | None, str, list[int]]:
+    """Return (measured_value, human_value_label, chart_series)."""
+    if metrica == "riesgo":
+        val = metrica_row.get("riesgo") if metrica_row else None
+        if val is None:
+            return None, "", []
+        fval = float(val)
+        nivel = (metrica_row or {}).get("riesgo_nivel") or (
+            "Alto" if fval >= 75 else "Medio" if fval >= 40 else "Bajo"
+        )
+        return fval, f"{int(round(fval))} ({nivel})", [int(round(fval))]
+
+    if metrica == "desfavorable":
+        val = metrica_row.get("desfavorable") if metrica_row else None
+        if val is None and series:
+            val = series[-1].get("desfavorable")
+        if val is None:
+            return None, "", []
+        fval = float(val)
+        hist = [int(r["desfavorable"]) for r in series[-14:] if r.get("desfavorable") is not None]
+        return fval, f"{int(round(fval))}%", hist or [int(round(fval))]
+
+    if metrica == "neto":
+        val = metrica_row.get("neto") if metrica_row else None
+        if val is None:
+            return None, "", []
+        fval = float(val)
+        sign = "+" if fval > 0 else ""
+        return fval, f"{sign}{int(round(fval))}", [int(round(fval))]
+
+    if metrica == "menciones":
+        counts = [int(r.get("menciones") or 0) for r in series[-14:]]
+        if not counts:
+            if metrica_row and metrica_row.get("menciones") is not None:
+                c = int(metrica_row["menciones"])
+                counts = [c]
+            else:
+                return None, "", []
+        latest = counts[-1]
+        unidad = str(condicion.get("unidad") or "").strip()
+        if unidad == "%" and len(counts) >= 2:
+            prior = counts[:-1]
+            baseline = sum(prior) / len(prior)
+            if baseline <= 0:
+                pct = 100.0 if latest > 0 else 0.0
+            else:
+                pct = ((latest - baseline) / baseline) * 100.0
+            sign = "+" if pct > 0 else ""
+            return pct, f"{latest:,} menciones ({sign}{pct:.0f}%)", counts
+        return float(latest), f"{latest:,} menciones", counts
+
+    return None, "", []
+
+
+def _format_threshold(metrica: str, operador: str, umbral: float, condicion: dict[str, Any]) -> str:
+    unidad = str(condicion.get("unidad") or "").strip()
+    num_str = f"{int(umbral)}" if float(umbral).is_integer() else f"{umbral:.1f}"
+    if unidad == "%" or metrica == "desfavorable":
+        return f"{operador} {num_str}%"
+    if metrica == "riesgo":
+        return f"{operador} {num_str} (índice)"
+    if metrica == "neto":
+        return f"{operador} {num_str} pts"
+    return f"{operador} {num_str} menciones"
+
+
+def _build_alert_copy(
+    rule: dict[str, Any],
+    figura: dict[str, Any],
+    metrica: str,
+    operador: str,
+    umbral: float,
+    valor_label: str,
+    umbral_label: str,
+    ventana: str,
+) -> tuple[str, str, str]:
+    fig_name = figura.get("nombre") or figura.get("nombre_corto") or figura.get("id")
+    rule_name = rule.get("nombre") or "Regla de alerta"
+    if metrica == "riesgo":
+        tipo = "Riesgo"
+        texto = f"El índice de riesgo de {fig_name} alcanzó {valor_label}."
+    elif metrica == "desfavorable":
+        tipo = "Sentimiento"
+        texto = f"El sentimiento desfavorable de {fig_name} llegó a {valor_label}."
+    elif metrica == "neto":
+        tipo = "Sentimiento"
+        texto = f"El sentimiento neto de {fig_name} se ubicó en {valor_label}."
+    else:
+        tipo = "Volumen"
+        texto = f"Pico de menciones para {fig_name}: {valor_label}."
+
+    explicacion = (
+        f'La regla "{rule_name}" detectó {metrica} = {valor_label} para {fig_name} '
+        f"en {ventana.lower()}, cumpliendo la condición {operador} {umbral:g} ({umbral_label})."
+    )
+    return tipo, texto, explicacion
+
+
+def evaluate_alert_rules(
+    sb: SupabaseClient,
+    ctx: CampaignContext,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Evaluate active alert rules for a campaign and create non-duplicate alerts."""
+    now = datetime.now(timezone.utc)
+    now_iso = iso_utc(now)
+    cutoff_24h = now - timedelta(hours=24)
+
+    rules = sb.select(
+        "reglas_alerta",
+        {"campana_id": f"eq.{ctx.campana_id}", "activa": "eq.true"},
+    )
+    metricas_rows = sb.select("figura_metricas", {"campana_id": f"eq.{ctx.campana_id}"})
+    series_rows = sb.select("series_diarias", {"campana_id": f"eq.{ctx.campana_id}"})
+    existing_alerts = sb.select("alertas", {"campana_id": f"eq.{ctx.campana_id}"})
+
+    metricas_by_figura = _select_latest_metrics(metricas_rows)
+    series_by_figura = _group_series_by_figura(series_rows)
+
+    open_recent_keys: set[tuple[str | None, str | None]] = set()
+    for al in existing_alerts:
+        if al.get("estado") not in OPEN_ALERT_STATES:
+            continue
+        det = _parse_iso(al.get("detectada_en"))
+        if det is not None and det >= cutoff_24h:
+            open_recent_keys.add((al.get("regla_id"), al.get("figura_id")))
+
+    triggered_alerts: list[dict[str, Any]] = []
+    skipped_duplicates = 0
+    inserted_count = 0
+
+    for rule in rules:
+        rule_id = rule.get("id")
+        condicion = rule.get("condicion")
+        if not isinstance(condicion, dict):
+            continue
+
+        metrica = _normalize_metric(rule, condicion)
+        if not metrica:
+            continue
+
+        raw_umbral = condicion.get("umbral")
+        if raw_umbral is None:
+            continue
+        try:
+            umbral = float(raw_umbral)
+        except (TypeError, ValueError):
+            continue
+
+        operador = _normalize_operator(metrica, condicion)
+        comparator = OPERATORS[operador]
+        ventana = str(condicion.get("ventana") or "Últimas 24 h")
+        targets = _resolve_target_figures(rule, condicion, ctx, metricas_by_figura)
+
+        rule_triggers = 0
+        for figura in targets:
+            fid = figura.get("id")
+            if not fid:
+                continue
+
+            value, valor_label, chart_series = _measure_metric(
+                metrica,
+                condicion,
+                metricas_by_figura.get(fid),
+                series_by_figura.get(fid, []),
+            )
+            if value is None or not comparator(value, umbral):
+                continue
+
+            dedup_key = (rule_id, fid)
+            if dedup_key in open_recent_keys:
+                skipped_duplicates += 1
+                continue
+
+            umbral_label = _format_threshold(metrica, operador, umbral, condicion)
+            tipo, texto, explicacion = _build_alert_copy(
+                rule, figura, metrica, operador, umbral, valor_label, umbral_label, ventana
+            )
+            severidad = _normalize_severity(rule.get("severidad"), value, umbral)
+
+            alert_row: dict[str, Any] = {
+                "campana_id": ctx.campana_id,
+                "regla_id": rule_id,
+                "severidad": severidad,
+                "estado": "Nueva",
+                "tipo": tipo,
+                "texto": texto,
+                "explicacion": explicacion,
+                "valor": valor_label,
+                "umbral": umbral_label,
+                "ventana": ventana,
+                "disparos": 1,
+                "figura_id": fid,
+                "narrativa_id": rule.get("narrativa_id"),
+                "detectada_en": now_iso,
+                "detalle": {
+                    "metrica": metrica,
+                    "operador": operador,
+                    "valor_numerico": round(value, 2),
+                    "umbral_numerico": umbral,
+                    "grafica": {
+                        "metrica": metrica,
+                        "serie": chart_series,
+                        "umbral": umbral,
+                    },
+                },
+            }
+
+            open_recent_keys.add(dedup_key)
+            triggered_alerts.append(alert_row)
+            rule_triggers += 1
+
+            if not dry_run:
+                created = sb.insert("alertas", alert_row, returning=True)
+                inserted_count += 1
+                if created and created[0].get("id"):
+                    sb.insert(
+                        "alerta_actividad",
+                        {
+                            "campana_id": ctx.campana_id,
+                            "alerta_id": created[0]["id"],
+                            "texto": f'Alerta generada automáticamente por la regla "{rule.get("nombre", rule_id)}".',
+                            "creada_en": now_iso,
+                        },
+                        returning=False,
+                    )
+
+        if rule_triggers > 0 and not dry_run and rule_id:
+            prev_30d = int(rule.get("disparos_30d") or 0)
+            sb.update(
+                "reglas_alerta",
+                {"id": f"eq.{rule_id}"},
+                {
+                    "ultimo_disparo": now_iso,
+                    "disparos_30d": prev_30d + rule_triggers,
+                },
+            )
+
+    return {
+        "campana_id": ctx.campana_id,
+        "dry_run": dry_run,
+        "rules_evaluated": len(rules),
+        "triggered": len(triggered_alerts),
+        "inserted": inserted_count,
+        "skipped_duplicates": skipped_duplicates,
+        "alerts": triggered_alerts,
+    }
+
+
+if __name__ == "__main__":
+    # Offline self-test using an in-memory mock SupabaseClient.
+    class _MockSupabase:
+        def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
+            self.tables = {k: [dict(r) for r in v] for k, v in tables.items()}
+            self._seq = 0
+
+        def select(
+            self,
+            table: str,
+            filters: dict[str, str] | None = None,
+            select: str = "*",
+            limit: int | None = None,
+        ) -> list[dict[str, Any]]:
+            rows = list(self.tables.get(table, []))
+            if filters:
+                for col, expr in filters.items():
+                    if expr.startswith("eq."):
+                        target = expr[3:]
+                        if target == "true":
+                            rows = [r for r in rows if r.get(col) is True]
+                        elif target == "false":
+                            rows = [r for r in rows if r.get(col) is False]
+                        else:
+                            rows = [r for r in rows if str(r.get(col)) == target]
+            if limit is not None:
+                rows = rows[:limit]
+            return rows
+
+        def insert(
+            self,
+            table: str,
+            rows: list[dict[str, Any]] | dict[str, Any],
+            returning: bool = True,
+        ) -> list[dict[str, Any]]:
+            payload = rows if isinstance(rows, list) else [rows]
+            created: list[dict[str, Any]] = []
+            for row in payload:
+                self._seq += 1
+                item = dict(row)
+                item.setdefault("id", f"{table}-{self._seq}")
+                self.tables.setdefault(table, []).append(item)
+                created.append(item)
+            return created if returning else []
+
+        def update(
+            self,
+            table: str,
+            filters: dict[str, str],
+            patch: dict[str, Any],
+        ) -> list[dict[str, Any]]:
+            updated: list[dict[str, Any]] = []
+            for row in self.tables.get(table, []):
+                match = True
+                for col, expr in filters.items():
+                    if expr.startswith("eq.") and str(row.get(col)) != expr[3:]:
+                        match = False
+                        break
+                if match:
+                    row.update(patch)
+                    updated.append(row)
+            return updated
+
+    now_utc = datetime.now(timezone.utc)
+    mock_sb = _MockSupabase(
+        {
+            "reglas_alerta": [
+                {
+                    "id": "r-riesgo",
+                    "campana_id": "camp-1",
+                    "nombre": "Riesgo alto en rivales",
+                    "tipo": "Riesgo",
+                    "severidad": "Alta",
+                    "activa": True,
+                    "disparos_30d": 2,
+                    "condicion": {
+                        "metrica": "riesgo",
+                        "operador": ">=",
+                        "umbral": 75,
+                        "ventana": "24 h",
+                        "alcance": {"relaciones": ["Rival"]},
+                    },
+                },
+                {
+                    "id": "r-neg",
+                    "campana_id": "camp-1",
+                    "nombre": "Sentimiento desfavorable alto",
+                    "tipo": "Sentimiento",
+                    "severidad": "Media",
+                    "activa": True,
+                    "disparos_30d": 0,
+                    "condicion": {
+                        "metrica": "desfavorable",
+                        "operador": ">",
+                        "umbral": 40,
+                        "ventana": "24 h",
+                    },
+                },
+                {
+                    "id": "r-neto",
+                    "campana_id": "camp-1",
+                    "nombre": "Caída de sentimiento neto",
+                    "tipo": "Sentimiento",
+                    "severidad": "Según tamaño",
+                    "activa": True,
+                    "disparos_30d": 1,
+                    "condicion": {
+                        "metrica": "neto",
+                        "operador": "<=",
+                        "umbral": -10,
+                        "ventana": "24 h",
+                    },
+                },
+                {
+                    "id": "r-pico",
+                    "campana_id": "camp-1",
+                    "nombre": "Pico diario de menciones",
+                    "tipo": "Volumen",
+                    "severidad": "Alta",
+                    "activa": True,
+                    "disparos_30d": 0,
+                    "condicion": {
+                        "metrica": "menciones",
+                        "operador": ">",
+                        "umbral": 500,
+                        "ventana": "24 h",
+                    },
+                },
+                {
+                    "id": "r-inactiva",
+                    "campana_id": "camp-1",
+                    "nombre": "Regla apagada",
+                    "activa": False,
+                    "condicion": {"metrica": "riesgo", "operador": ">=", "umbral": 1},
+                },
+            ],
+            "figura_metricas": [
+                {
+                    "campana_id": "camp-1",
+                    "figura_id": "fig-propia",
+                    "periodo": "30d",
+                    "menciones": 1200,
+                    "desfavorable": 28,
+                    "neto": 15,
+                    "riesgo": 42,
+                    "riesgo_nivel": "Medio",
+                },
+                {
+                    "campana_id": "camp-1",
+                    "figura_id": "fig-rival",
+                    "periodo": "30d",
+                    "menciones": 900,
+                    "desfavorable": 55,
+                    "neto": -18,
+                    "riesgo": 82,
+                    "riesgo_nivel": "Alto",
+                },
+            ],
+            "series_diarias": [
+                {
+                    "campana_id": "camp-1",
+                    "entidad": "figura",
+                    "entidad_id": "fig-propia",
+                    "fecha": "2026-11-29",
+                    "menciones": 210,
+                },
+                {
+                    "campana_id": "camp-1",
+                    "entidad": "figura",
+                    "entidad_id": "fig-propia",
+                    "fecha": "2026-11-30",
+                    "menciones": 640,
+                },
+                {
+                    "campana_id": "camp-1",
+                    "entidad": "figura",
+                    "entidad_id": "fig-rival",
+                    "fecha": "2026-11-30",
+                    "menciones": 300,
+                },
+            ],
+            "alertas": [
+                # Existing open alert within 24h for (r-riesgo, fig-rival) -> must be skipped
+                {
+                    "id": "existing-1",
+                    "campana_id": "camp-1",
+                    "regla_id": "r-riesgo",
+                    "figura_id": "fig-rival",
+                    "estado": "En revisión",
+                    "detectada_en": iso_utc(now_utc - timedelta(hours=3)),
+                }
+            ],
+            "alerta_actividad": [],
+        }
+    )
+    ctx = CampaignContext(
+        campana_id="camp-1",
+        campana={"id": "camp-1", "nombre": "Campaña Prueba"},
+        figuras=[
+            {"id": "fig-propia", "nombre": "Ana Pérez", "relacion": "Propia"},
+            {"id": "fig-rival", "nombre": "Carlos Gómez", "relacion": "Rival"},
+        ],
+    )
+
+    dry = evaluate_alert_rules(mock_sb, ctx, dry_run=True)  # type: ignore[arg-type]
+    assert dry["rules_evaluated"] == 4
+    assert dry["skipped_duplicates"] == 1
+    assert dry["triggered"] == 3
+    assert dry["inserted"] == 0
+    assert len(mock_sb.tables["alertas"]) == 1
+
+    res = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res["triggered"] == 3
+    assert res["inserted"] == 3
+    assert res["skipped_duplicates"] == 1
+    assert len(mock_sb.tables["alertas"]) == 4
+    assert len(mock_sb.tables["alerta_actividad"]) == 3
+
+    # Re-running immediately must deduplicate all 4 triggered alerts.
+    res2 = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res2["triggered"] == 0
+    assert res2["inserted"] == 0
+    assert res2["skipped_duplicates"] == 4
+
+    # Verify regla counters updated
+    r_neg = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-neg")
+    assert r_neg["disparos_30d"] == 1
+    assert r_neg["ultimo_disparo"] is not None
+
+    print("alerts.py self-test OK:", {k: v for k, v in res.items() if k != "alerts"})

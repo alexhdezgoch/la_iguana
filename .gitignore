@@ -7,3 +7,5 @@ dist
 shots
 *.log
 rig/.run
+__pycache__/
+*.pyc

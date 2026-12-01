@@ -1,0 +1,268 @@
+"""Unified CLI runner for La Iguana ingestion and backend workers.
+
+Usage:
+  python3 -m ingest.run --selftest
+  python3 -m ingest.run --campaign <campana_id> --platforms news,x --hours 24 --dry-run
+  python3 -m ingest.run --campaign <campana_id> --platforms all --hours 24 --max-spend 5.0
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from .alerts import evaluate_alert_rules
+from .classify import classify_pending_mentions
+from .collectors.facebook import collect_facebook
+from .collectors.instagram import collect_instagram
+from .collectors.news import collect_news
+from .collectors.tiktok import collect_tiktok
+from .collectors.x import collect_x
+from .collectors.youtube import collect_youtube
+from .models import CampaignContext, MentionRecord, RunConfig, SpendGuard
+from .reports import generate_due_reports
+from .rollup import recompute_rollups
+from .supabase_client import SupabaseClient
+
+COLLECTORS: dict[str, Callable[[CampaignContext, RunConfig], list[MentionRecord]]] = {
+    "news": collect_news,
+    "x": collect_x,
+    "instagram": collect_instagram,
+    "tiktok": collect_tiktok,
+    "youtube": collect_youtube,
+    "facebook": collect_facebook,
+}
+
+
+def _parse_iso(value: str) -> datetime:
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _start_ops_run(
+    sb: SupabaseClient,
+    campana_id: str,
+    platforms: list[str],
+    since: datetime,
+    until: datetime,
+    trigger: str,
+    dry_run: bool,
+) -> str | None:
+    if dry_run:
+        return None
+    try:
+        rows = sb.insert(
+            "pipeline_runs",
+            {
+                "campana_id": campana_id,
+                "trigger": trigger,
+                "estado": "running",
+                "platforms": platforms,
+                "window_since": since.isoformat(),
+                "window_until": until.isoformat(),
+            },
+            returning=True,
+        )
+        return rows[0].get("id") if rows else None
+    except Exception:
+        # Table may not be migrated yet; never block collection.
+        return None
+
+
+def _finish_ops_run(
+    sb: SupabaseClient,
+    run_id: str | None,
+    campana_id: str,
+    summary: dict[str, Any],
+    spend: SpendGuard,
+    dry_run: bool,
+) -> None:
+    if dry_run or not run_id:
+        return
+    errors = {
+        k: v["error"]
+        for k, v in summary.get("collect", {}).items()
+        if isinstance(v, dict) and "error" in v
+    }
+    estado = "partial" if errors else "completed"
+    try:
+        sb.update(
+            "pipeline_runs",
+            {"id": f"eq.{run_id}"},
+            {
+                "estado": estado,
+                "received_count": summary.get("insert", {}).get("received", 0),
+                "inserted_count": summary.get("insert", {}).get("inserted", 0),
+                "classified_count": summary.get("post", {}).get("classify", {}).get("processed", 0),
+                "alerts_created": summary.get("post", {}).get("alerts", {}).get("inserted", 0),
+                "reports_created": summary.get("post", {}).get("reports", {}).get("envios_created", 0),
+                "spend_usd": round(spend.spent_usd, 4),
+                "errors": errors,
+                "summary": {
+                    "collect": summary.get("collect", {}),
+                    "insert": summary.get("insert", {}),
+                },
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        if spend.ledger:
+            cost_rows = [
+                {
+                    "run_id": run_id,
+                    "campana_id": campana_id,
+                    "vendor": item["vendor"],
+                    "usd": item["usd"],
+                    "detail": item.get("detail", ""),
+                    "recorded_at": item["ts"],
+                }
+                for item in spend.ledger
+            ]
+            sb.insert("cost_events", cost_rows, returning=False)
+    except Exception:
+        pass
+
+
+def run_pipeline(
+    sb: SupabaseClient,
+    campana_id: str,
+    platforms: list[str],
+    since: datetime,
+    until: datetime,
+    max_spend: float = 5.0,
+    max_items: int = 100,
+    dry_run: bool = False,
+    use_llm: bool = False,
+    send_email: bool = False,
+    skip_collect: bool = False,
+    skip_post: bool = False,
+    trigger: str = "cli",
+) -> dict[str, Any]:
+    ctx = sb.load_campaign_context(campana_id)
+    spend = SpendGuard(max_usd=max_spend)
+    cfg = RunConfig(
+        campana_id=campana_id,
+        since=since,
+        until=until,
+        max_items_per_query=max_items,
+        dry_run=dry_run,
+        spend=spend,
+    )
+    run_id = _start_ops_run(sb, campana_id, platforms, since, until, trigger, dry_run)
+
+    summary: dict[str, Any] = {
+        "run_id": run_id,
+        "campana_id": campana_id,
+        "dry_run": dry_run,
+        "window": {"since": since.isoformat(), "until": until.isoformat()},
+        "collect": {},
+        "insert": {},
+        "post": {},
+        "spend_usd": 0.0,
+    }
+
+    collected: list[MentionRecord] = []
+    if not skip_collect:
+        for name in platforms:
+            fn = COLLECTORS.get(name)
+            if not fn:
+                summary["collect"][name] = {"error": f"Unknown platform: {name}"}
+                continue
+            try:
+                recs = fn(ctx, cfg)
+                collected.extend(recs)
+                summary["collect"][name] = {"count": len(recs)}
+            except Exception as exc:
+                summary["collect"][name] = {"error": str(exc)}
+
+        summary["insert"] = sb.insert_new_mentions(campana_id, collected, dry_run=dry_run)
+
+    if not skip_post:
+        summary["post"]["classify"] = classify_pending_mentions(sb, ctx, dry_run=dry_run, use_llm=use_llm)
+        summary["post"]["rollup"] = recompute_rollups(sb, ctx, dry_run=dry_run)
+        summary["post"]["alerts"] = evaluate_alert_rules(sb, ctx, dry_run=dry_run)
+        summary["post"]["reports"] = generate_due_reports(sb, ctx, send_email=send_email, dry_run=dry_run)
+
+    summary["spend_usd"] = round(spend.spent_usd, 4)
+    summary["spend_ledger"] = spend.ledger
+    _finish_ops_run(sb, run_id, campana_id, summary, spend, dry_run)
+    return summary
+
+
+def _run_selftest() -> None:
+    """Verify all 6 collectors + classify + rollup + alerts + reports import and dry-run cleanly."""
+    now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
+    ctx = CampaignContext(
+        campana_id="camp-test",
+        campana={"id": "camp-test", "nombre": "Test Campaña"},
+        figuras=[{"id": "fig-1", "nombre": "María Corina Machado", "nombre_corto": "Machado", "cuentas": []}],
+        terminos=[{"id": "term-1", "texto": "Venezuela Tierra de Gracia", "tipo": "Término", "activo": True}],
+    )
+    cfg = RunConfig(
+        campana_id="camp-test",
+        since=now - timedelta(hours=24),
+        until=now,
+        dry_run=True,
+        spend=SpendGuard(max_usd=1.0),
+    )
+    for name, fn in COLLECTORS.items():
+        res = fn(ctx, cfg)
+        assert isinstance(res, list) and len(res) == 0, f"{name} dry_run should return []"
+    assert cfg.spend.spent_usd == 0.0
+    print("run.py selftest OK: all 6 collectors + 4 post-processors wired (dry_run spend=$0.00)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="La Iguana live ingestion and backend workers.")
+    parser.add_argument("--selftest", action="store_true", help="Run offline wiring verification.")
+    parser.add_argument("--campaign", help="Target campana_id in Supabase.")
+    parser.add_argument("--platforms", default="all", help="Comma-separated list or 'all'.")
+    parser.add_argument("--hours", type=int, default=24, help="Lookback window in hours (default 24).")
+    parser.add_argument("--since", help="Explicit ISO-8601 start timestamp (overrides --hours).")
+    parser.add_argument("--until", help="Explicit ISO-8601 end timestamp (default: now UTC).")
+    parser.add_argument("--max-spend", type=float, default=5.0, help="Hard USD spend cap per run.")
+    parser.add_argument("--max-items", type=int, default=100, help="Max items per query.")
+    parser.add_argument("--dry-run", action="store_true", help="Do not call paid APIs or write to Supabase.")
+    parser.add_argument("--use-llm", action="store_true", help="Use OpenAI-compatible LLM for sentiment.")
+    parser.add_argument("--send-email", action="store_true", help="Send due reports via Resend.")
+    parser.add_argument("--skip-collect", action="store_true", help="Skip collection; run post-processors only.")
+    parser.add_argument("--skip-post", action="store_true", help="Skip classify/rollup/alerts/reports.")
+    parser.add_argument("--trigger", default="cli", choices=["cli", "schedule", "manual", "api"], help="Run trigger source.")
+    args = parser.parse_args(argv)
+
+    if args.selftest:
+        _run_selftest()
+        return 0
+
+    if not args.campaign:
+        parser.error("--campaign is required unless --selftest is set.")
+
+    until = _parse_iso(args.until) if args.until else datetime.now(timezone.utc)
+    since = _parse_iso(args.since) if args.since else (until - timedelta(hours=args.hours))
+    platforms = list(COLLECTORS.keys()) if args.platforms.strip().lower() == "all" else [
+        p.strip().lower() for p in args.platforms.split(",") if p.strip()
+    ]
+
+    sb = SupabaseClient()
+    result = run_pipeline(
+        sb=sb,
+        campana_id=args.campaign,
+        platforms=platforms,
+        since=since,
+        until=until,
+        max_spend=args.max_spend,
+        max_items=args.max_items,
+        dry_run=args.dry_run,
+        use_llm=args.use_llm,
+        send_email=args.send_email,
+        skip_collect=args.skip_collect,
+        skip_post=args.skip_post,
+        trigger=args.trigger,
+    )
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

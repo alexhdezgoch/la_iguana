@@ -1,0 +1,526 @@
+"""Instagram live collector via EnsembleData REST API (Python stdlib only)."""
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from ingest.env import get_env
+from ingest.models import CampaignContext, MentionRecord, RunConfig, SpendGuard
+from ingest.text_utils import (
+    clean_whitespace,
+    estimate_importancia,
+    fold,
+    iso_utc,
+    sanitize_fuente,
+)
+
+BASE_URL = "https://ensembledata.com/apis"
+UNIT_USD = 0.00133  # ensembledata_unit_cost_usd
+DEFAULT_TIMEOUT = 60
+MAX_RETRIES = 2
+USER_AGENT = "la-iguana-ingest/1.0"
+
+_POST_TYPES = {
+    "GraphSidecar": "carousel",
+    "GraphImage": "photo",
+    "GraphVideo": "reel",
+}
+
+Fetcher = Callable[[str, dict[str, Any], str], tuple[dict[str, Any], int]]
+
+
+class _EDRequestError(RuntimeError):
+    """Raised on EnsembleData HTTP/network errors without exposing credentials."""
+
+
+def _to_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _ed_get(
+    endpoint: str,
+    params: dict[str, Any],
+    token: str,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+    max_retries: int = MAX_RETRIES,
+) -> tuple[dict[str, Any], int]:
+    """Perform a GET request against EnsembleData without ever exposing the token."""
+    clean_params = {k: v for k, v in params.items() if v is not None and v != ""}
+    query = urllib.parse.urlencode({"token": token, **clean_params})
+    url = f"{BASE_URL}{endpoint}?{query}"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                units = _parse_units(resp.headers.get("units_charged"))
+                payload = json.loads(resp.read().decode("utf-8"))
+                if not isinstance(payload, dict):
+                    return {}, units
+                return payload, units
+        except urllib.error.HTTPError as exc:
+            units = _parse_units(exc.headers.get("units_charged") if exc.headers else None)
+            try:
+                body = json.loads(exc.read().decode("utf-8"))
+            except Exception:
+                body = {}
+            if isinstance(body, dict) and "data" in body:
+                return body, units
+            detail = body.get("detail") if isinstance(body, dict) else ""
+            raise _EDRequestError(
+                f"EnsembleData HTTP {exc.code} on {endpoint}: {str(detail)[:120]}"
+            ) from None
+        except urllib.error.URLError as exc:
+            last_err = _EDRequestError(f"EnsembleData network error on {endpoint}: {exc.reason}")
+            if attempt < max_retries - 1:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise last_err from None
+    raise last_err or _EDRequestError(f"EnsembleData request failed on {endpoint}")
+
+
+def _parse_units(raw: Any) -> int:
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _caption_of(node: dict[str, Any]) -> str:
+    edges = ((node.get("edge_media_to_caption") or {}).get("edges")) or []
+    if edges and isinstance(edges[0], dict):
+        text = ((edges[0].get("node") or {}).get("text")) or ""
+        if text:
+            return clean_whitespace(text)
+    if isinstance(node.get("caption"), dict):
+        return clean_whitespace(node["caption"].get("text"))
+    return clean_whitespace(node.get("caption") if isinstance(node.get("caption"), str) else "")
+
+
+def _count_of(node: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        val = node.get(key)
+        if isinstance(val, dict) and isinstance(val.get("count"), int):
+            return val["count"]
+        if isinstance(val, int):
+            return val
+    return None
+
+
+def _hashtag_slug(keyword: str) -> str:
+    return re.sub(r"[^a-z0-9_]", "", fold(keyword).lstrip("#"))
+
+
+def _matches_exclusion(text: str, folded_exclusions: list[str]) -> bool:
+    if not folded_exclusions:
+        return False
+    ftext = fold(text)
+    return any(ex in ftext for ex in folded_exclusions)
+
+
+def _node_to_record(
+    node: dict[str, Any],
+    *,
+    since_utc: datetime,
+    until_utc: datetime,
+    tracked_handles: set[str],
+    folded_exclusions: list[str],
+    source: str,
+    source_query: str,
+    fallback_author: str = "",
+) -> tuple[str, MentionRecord] | None:
+    shortcode = (node.get("shortcode") or node.get("code") or "").strip()
+    ts = node.get("taken_at_timestamp") or node.get("taken_at")
+    if not shortcode or not ts:
+        return None
+    try:
+        pub_dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+    except (TypeError, ValueError, OSError):
+        return None
+    if pub_dt < since_utc or pub_dt > until_utc:
+        return None
+
+    text = _caption_of(node)
+    if _matches_exclusion(text, folded_exclusions):
+        return None
+
+    owner = node.get("owner") if isinstance(node.get("owner"), dict) else {}
+    raw_author = (owner.get("username") or fallback_author or "").strip().lstrip("@")
+    is_public = bool(
+        owner.get("is_verified")
+        or (raw_author and raw_author.lower() in tracked_handles)
+    )
+    fuente = sanitize_fuente(raw_author, is_public_or_media=is_public)
+
+    likes = _count_of(node, "edge_media_preview_like", "edge_liked_by", "like_count")
+    comments = _count_of(node, "edge_media_to_comment", "comment_count")
+    views = _count_of(node, "video_view_count", "video_play_count", "play_count")
+
+    interacciones: int | None
+    if likes is not None or comments is not None:
+        interacciones = (likes or 0) + (comments or 0)
+    else:
+        interacciones = None
+    alcance = views if views is not None else None
+
+    typename = node.get("__typename") or ""
+    post_type = _POST_TYPES.get(typename, typename.lower() or "post")
+    titulo = text[:160] if text else f"Publicación de {fuente} en Instagram"
+
+    record = MentionRecord(
+        canal="Instagram",
+        fuente=fuente,
+        fuente_tipo="Red social",
+        titulo=titulo,
+        resumen=text,
+        url=f"https://www.instagram.com/p/{shortcode}/",
+        publicada_en=iso_utc(pub_dt),
+        alcance=alcance,
+        interacciones=interacciones,
+        importancia=estimate_importancia(interacciones, alcance),
+        extra={
+            "shortcode": shortcode,
+            "post_type": post_type,
+            "likes": likes,
+            "comments": comments,
+            "views": views,
+            "found_via": [source],
+            "source_queries": [source_query],
+        },
+    )
+    return shortcode, record
+
+
+def _record_spend(cfg: RunConfig, units: int, detail: str) -> None:
+    amount = round(units * UNIT_USD, 6)
+    cfg.spend.record("ensembledata", amount, detail=detail)
+
+
+def _merge_record(existing: MentionRecord, source: str, source_query: str) -> None:
+    via = existing.extra.setdefault("found_via", [])
+    if source not in via:
+        via.append(source)
+    queries = existing.extra.setdefault("source_queries", [])
+    if source_query not in queries:
+        queries.append(source_query)
+
+
+def collect_instagram(
+    ctx: CampaignContext,
+    cfg: RunConfig,
+    *,
+    _fetcher: Fetcher | None = None,
+) -> list[MentionRecord]:
+    """Collect Instagram posts for tracked handles and campaign hashtags via EnsembleData."""
+    if cfg.dry_run:
+        return []
+
+    token = "mock-token" if _fetcher is not None else (get_env("ENSEMBLEDATA_KEY", required=True) or "")
+    fetcher = _fetcher or _ed_get
+
+    since_utc = _to_utc(cfg.since)
+    until_utc = _to_utc(cfg.until)
+    since_ts = int(since_utc.timestamp())
+
+    handles = ctx.handles_for_platform("instagram")
+    tracked_handles = {h.lower() for h in handles}
+    folded_exclusions = [fold(ex) for ex in ctx.exclusions() if ex.strip()]
+
+    max_items = max(1, cfg.max_items_per_query)
+    max_pages = max(1, min(10, (max_items + 9) // 10))
+
+    records: dict[str, MentionRecord] = {}
+
+    # 1. Account posts for each tracked Instagram handle
+    for handle in handles:
+        if not cfg.spend.can_spend(UNIT_USD):
+            break
+        try:
+            info_payload, info_units = fetcher(
+                "/instagram/user/info",
+                {"username": handle.lower()},
+                token,
+            )
+        except _EDRequestError:
+            continue
+        _record_spend(cfg, info_units, f"ig user_info @{handle}")
+
+        user_data = info_payload.get("data") if isinstance(info_payload.get("data"), dict) else {}
+        uid = str(user_data.get("pk") or user_data.get("id") or "")
+        if not uid.isdigit():
+            continue
+
+        cursor = ""
+        pulled_for_handle = 0
+        for _ in range(max_pages):
+            if pulled_for_handle >= max_items or not cfg.spend.can_spend(UNIT_USD):
+                break
+            params: dict[str, Any] = {
+                "user_id": int(uid),
+                "depth": 1,
+                "oldest_timestamp": since_ts,
+            }
+            if cursor:
+                params["start_cursor"] = cursor
+            try:
+                page_payload, page_units = fetcher("/instagram/user/posts", params, token)
+            except _EDRequestError:
+                break
+            _record_spend(cfg, page_units, f"ig user_posts @{handle}")
+
+            data = page_payload.get("data") if isinstance(page_payload.get("data"), dict) else {}
+            posts = data.get("posts") or []
+            if not posts:
+                break
+
+            page_times: list[int] = []
+            for item in posts:
+                node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
+                if not isinstance(node, dict):
+                    continue
+                ts = node.get("taken_at_timestamp") or node.get("taken_at")
+                if ts:
+                    try:
+                        page_times.append(int(ts))
+                    except (TypeError, ValueError):
+                        pass
+                res = _node_to_record(
+                    node,
+                    since_utc=since_utc,
+                    until_utc=until_utc,
+                    tracked_handles=tracked_handles,
+                    folded_exclusions=folded_exclusions,
+                    source="account",
+                    source_query=handle,
+                    fallback_author=handle,
+                )
+                if res is None:
+                    continue
+                code, rec = res
+                pulled_for_handle += 1
+                if code in records:
+                    _merge_record(records[code], "account", handle)
+                else:
+                    records[code] = rec
+                if pulled_for_handle >= max_items:
+                    break
+
+            cursor = data.get("last_cursor") or ""
+            if not cursor or (page_times and all(t < since_ts for t in page_times)):
+                break
+
+    # 2. Hashtag searches from active campaign keywords
+    seen_slugs: set[str] = set()
+    for keyword in ctx.active_keywords():
+        slug = _hashtag_slug(keyword)
+        if not slug or slug in seen_slugs:
+            continue
+        seen_slugs.add(slug)
+
+        cursor = ""
+        pulled_for_tag = 0
+        for _ in range(max_pages):
+            if pulled_for_tag >= max_items or not cfg.spend.can_spend(UNIT_USD):
+                break
+            params = {"name": slug}
+            if cursor:
+                params["cursor"] = cursor
+            try:
+                page_payload, page_units = fetcher("/instagram/hashtag/posts", params, token)
+            except _EDRequestError:
+                break
+            _record_spend(cfg, page_units, f"ig hashtag #{slug}")
+
+            data = page_payload.get("data") if isinstance(page_payload.get("data"), dict) else {}
+            items = list(data.get("top_posts") or []) + list(data.get("recent_posts") or [])
+            if not items:
+                break
+
+            for item in items:
+                node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
+                if not isinstance(node, dict):
+                    continue
+                res = _node_to_record(
+                    node,
+                    since_utc=since_utc,
+                    until_utc=until_utc,
+                    tracked_handles=tracked_handles,
+                    folded_exclusions=folded_exclusions,
+                    source="hashtag",
+                    source_query=f"#{slug}",
+                )
+                if res is None:
+                    continue
+                code, rec = res
+                pulled_for_tag += 1
+                if code in records:
+                    _merge_record(records[code], "hashtag", f"#{slug}")
+                else:
+                    records[code] = rec
+                if pulled_for_tag >= max_items:
+                    break
+
+            cursor = data.get("nextCursor") or ""
+            if not cursor:
+                break
+
+    out = sorted(records.values(), key=lambda r: r.publicada_en)
+    return out
+
+
+if __name__ == "__main__":
+    now = datetime(2026, 11, 20, 18, 0, tzinfo=timezone.utc)
+    since = now - timedelta(days=2)
+    in_win_ts = int((now - timedelta(hours=6)).timestamp())
+    old_ts = int((since - timedelta(hours=5)).timestamp())
+
+    mock_ctx = CampaignContext(
+        campana_id="camp-test-ig",
+        campana={"nombre": "Test IG"},
+        figuras=[
+            {
+                "id": "fig-1",
+                "nombre": "Figura Pública",
+                "cuentas": [{"red": "Instagram", "usuario": "@figura_oficial"}],
+            }
+        ],
+        terminos=[
+            {"texto": "Radio Rumbos", "tipo": "Keyword", "activo": True},
+            {"texto": "spamword", "tipo": "Exclusión", "activo": True},
+        ],
+    )
+
+    # Dry-run check
+    dry_cfg = RunConfig(
+        campana_id="camp-test-ig",
+        since=since,
+        until=now,
+        dry_run=True,
+        spend=SpendGuard(max_usd=1.0),
+    )
+    assert collect_instagram(mock_ctx, dry_cfg) == []
+    assert dry_cfg.spend.spent_usd == 0.0
+
+    # Mocked offline collection check
+    def _mock_fetcher(endpoint: str, params: dict[str, Any], _token: str) -> tuple[dict[str, Any], int]:
+        if endpoint == "/instagram/user/info":
+            return {"data": {"pk": "123456789", "username": params["username"]}}, 1
+        if endpoint == "/instagram/user/posts":
+            return {
+                "data": {
+                    "posts": [
+                        {
+                            "node": {
+                                "shortcode": "ABC123",
+                                "taken_at_timestamp": in_win_ts,
+                                "__typename": "GraphVideo",
+                                "owner": {"username": "figura_oficial", "is_verified": True},
+                                "edge_media_to_caption": {
+                                    "edges": [{"node": {"text": "Entrevista en Radio Rumbos hoy"}}]
+                                },
+                                "edge_media_preview_like": {"count": 1200},
+                                "edge_media_to_comment": {"count": 85},
+                                "video_view_count": 55000,
+                            }
+                        },
+                        {
+                            "node": {
+                                "shortcode": "OLD999",
+                                "taken_at_timestamp": old_ts,
+                                "__typename": "GraphImage",
+                                "owner": {"username": "figura_oficial"},
+                                "edge_media_to_caption": {"edges": [{"node": {"text": "Post viejo"}}]},
+                            }
+                        },
+                    ],
+                    "last_cursor": "",
+                }
+            }, 3
+        if endpoint == "/instagram/hashtag/posts":
+            return {
+                "data": {
+                    "top_posts": [
+                        {
+                            "node": {
+                                "shortcode": "ABC123",
+                                "taken_at_timestamp": in_win_ts,
+                                "__typename": "GraphVideo",
+                                "owner": {"id": "123456789"},
+                                "edge_media_to_caption": {
+                                    "edges": [{"node": {"text": "Entrevista en Radio Rumbos hoy"}}]
+                                },
+                            }
+                        }
+                    ],
+                    "recent_posts": [
+                        {
+                            "node": {
+                                "shortcode": "CITIZEN1",
+                                "taken_at_timestamp": in_win_ts,
+                                "__typename": "GraphImage",
+                                "owner": {"username": "vecino_privado", "is_verified": False},
+                                "edge_media_to_caption": {
+                                    "edges": [{"node": {"text": "Escuchando #RadioRumbos en casa"}}]
+                                },
+                                "edge_media_preview_like": {"count": 40},
+                                "edge_media_to_comment": {"count": 5},
+                            }
+                        },
+                        {
+                            "node": {
+                                "shortcode": "EXCLUDED1",
+                                "taken_at_timestamp": in_win_ts,
+                                "__typename": "GraphImage",
+                                "owner": {"username": "alguien"},
+                                "edge_media_to_caption": {
+                                    "edges": [{"node": {"text": "Contenido con spamword"}}]
+                                },
+                            }
+                        },
+                    ],
+                    "nextCursor": "",
+                }
+            }, 2
+        raise AssertionError(f"Unexpected endpoint: {endpoint}")
+
+    live_cfg = RunConfig(
+        campana_id="camp-test-ig",
+        since=since,
+        until=now,
+        max_items_per_query=20,
+        dry_run=False,
+        spend=SpendGuard(max_usd=1.0),
+    )
+    results = collect_instagram(mock_ctx, live_cfg, _fetcher=_mock_fetcher)
+
+    assert len(results) == 2, f"Expected 2 records, got {len(results)}"
+    by_code = {r.extra["shortcode"]: r for r in results}
+    assert set(by_code.keys()) == {"ABC123", "CITIZEN1"}
+
+    pub_rec = by_code["ABC123"]
+    assert pub_rec.canal == "Instagram"
+    assert pub_rec.fuente_tipo == "Red social"
+    assert pub_rec.fuente == "figura_oficial"
+    assert pub_rec.interacciones == 1285
+    assert pub_rec.alcance == 55000
+    assert pub_rec.importancia == "alto"
+    assert pub_rec.extra["found_via"] == ["account", "hashtag"]
+
+    priv_rec = by_code["CITIZEN1"]
+    assert priv_rec.fuente == "Cuenta pública"
+    assert priv_rec.interacciones == 45
+    assert priv_rec.importancia == "bajo"
+
+    assert len(live_cfg.spend.ledger) == 3
+    assert live_cfg.spend.spent_usd > 0
+    print(f"instagram self-test OK: {len(results)} mentions, ${live_cfg.spend.spent_usd:.5f} recorded")
