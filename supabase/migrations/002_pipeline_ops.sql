@@ -39,16 +39,16 @@ create index if not exists idx_cost_events_run
   on public.cost_events (run_id);
 
 -- RLS: backend workers use service_role (bypasses RLS).
--- Authenticated users only read runs for campaigns they belong to.
+-- Internal team members (excluding Cliente role) can read run and cost logs.
 alter table public.pipeline_runs enable row level security;
 alter table public.cost_events enable row level security;
 
 drop policy if exists pipeline_runs_select on public.pipeline_runs;
 create policy pipeline_runs_select on public.pipeline_runs
   for select to authenticated
-  using (public.puede_ver_campana(campana_id));
+  using (campana_id in (select public.campanas_internas()));
 
 drop policy if exists cost_events_select on public.cost_events;
 create policy cost_events_select on public.cost_events
   for select to authenticated
-  using (public.puede_ver_campana(campana_id));
+  using (campana_id in (select public.campanas_internas()));
