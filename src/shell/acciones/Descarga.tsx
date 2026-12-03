@@ -12,7 +12,7 @@ import { db } from '../../lib/db';
 import { fecha, rango } from '../../lib/formato';
 import type { RolCampana } from '../../lib/tipos';
 import { TABLAS_DOC, aCsv, cargarDatos, construir, descargar, nombreArchivo, type SeccionCfg } from '../../lib/reportes/documento';
-import { documentoHtml, imprimir } from '../../lib/reportes/Documento';
+import { documentoHtml, imprimir } from '../../lib/reportes/DocumentoVista';
 import { AVISO_DEMO, marcaDe, pieDe } from '../../lib/reportes/marca';
 
 /** Celda CSV entre comillas (el aviso lleva comas y dos puntos). */

@@ -58,8 +58,8 @@ def _llm_name_clusters(clusters: list[dict[str, Any]], api_key: str) -> dict[str
                 "role": "system",
                 "content": (
                     "Eres analista político. Convierte cada grupo de menciones en una narrativa "
-                    "corta en español neutro (3 a 6 palabras) y dirección ('A favor' o 'En contra'). "
-                    "Devuelve JSON: {\"items\": [{\"key\": \"...\", \"nombre\": \"...\", \"direccion\": \"A favor|En contra\"}]}."
+                    "corta en español neutro (3 a 6 palabras) y dirección ('Favorable', 'Desfavorable' o 'Sin dirección'). "
+                    "Devuelve JSON: {\"items\": [{\"key\": \"...\", \"nombre\": \"...\", \"direccion\": \"Favorable|Desfavorable|Sin dirección\"}]}."
                 ),
             },
             {"role": "user", "content": json.dumps(prompt_items, ensure_ascii=False)},
@@ -81,7 +81,7 @@ def _llm_name_clusters(clusters: list[dict[str, Any]], api_key: str) -> dict[str
         if k:
             out[k] = {
                 "nombre": str(item.get("nombre") or k)[:80],
-                "direccion": item.get("direccion") if item.get("direccion") in ("A favor", "En contra") else "A favor",
+                "direccion": item.get("direccion") if item.get("direccion") in ("Favorable", "Desfavorable", "Sin dirección", "Posicionamiento") else "Sin dirección",
             }
     return out
 
@@ -110,10 +110,16 @@ def detect_narrativas(
         limit=1000,
     )
 
+    figura_name_bigrams: set[str] = set()
+    for f in ctx.figuras:
+        figura_name_bigrams.update(_extract_bigrams(f.get("nombre") or ""))
+
     by_bigram: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for m in mentions:
         text = f"{m.get('titulo') or ''} {m.get('resumen') or ''}"
         for bg in set(_extract_bigrams(text)):
+            if bg in figura_name_bigrams:
+                continue
             by_bigram[bg].append(m)
 
     candidates: list[dict[str, Any]] = []
@@ -123,14 +129,19 @@ def detect_narrativas(
         recent = sum(1 for r in rows if (_parse_iso(r.get("publicada_en")) or ref_now) >= midpoint)
         prior = len(rows) - recent
         if recent > prior * 1.2:
-            tendencia = "Sube"
+            tendencia = "En aumento"
         elif prior > recent * 1.2:
-            tendencia = "Baja"
+            tendencia = "A la baja"
         else:
             tendencia = "Estable"
 
         sent_counts = Counter((r.get("sentimiento_manual") or r.get("sentimiento") or "Neutral") for r in rows)
-        direccion = "En contra" if sent_counts["Desfavorable"] > sent_counts["Favorable"] else "A favor"
+        if sent_counts["Desfavorable"] > sent_counts["Favorable"]:
+            direccion = "Desfavorable"
+        elif sent_counts["Favorable"] > sent_counts["Desfavorable"]:
+            direccion = "Favorable"
+        else:
+            direccion = "Sin dirección"
         fig_counts = Counter(r.get("figura_id") for r in rows if r.get("figura_id"))
         top_figura = fig_counts.most_common(1)[0][0] if fig_counts else None
 

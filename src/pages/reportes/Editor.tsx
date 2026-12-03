@@ -8,7 +8,7 @@ import { useConsulta } from '../../lib/hooks';
 import { avisar, db } from '../../lib/db';
 import { fecha, rango } from '../../lib/formato';
 import type { Evento, Persona, Reporte, ReportePlantilla } from '../../lib/tipos';
-import { Documento, imprimir, paginas } from '../../lib/reportes/Documento';
+import { Documento, imprimir, paginas } from '../../lib/reportes/DocumentoVista';
 import {
   ANALISIS_TIPO, DIAS_SEMANA, FORMATOS_DEST, FRECUENCIAS, SECCIONES_TIPO, TABLAS_DOC, TIPOS_REPORTE,
   cargarDatos, construir, eventoPorDefecto, type Contenido, type SeccionCfg,

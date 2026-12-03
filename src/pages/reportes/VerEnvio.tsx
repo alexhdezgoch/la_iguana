@@ -4,7 +4,7 @@ import { useSesion } from '../../shell/Sesion';
 import { useAcciones } from '../../shell/Acciones';
 import { useNombres, useTabla } from '../../lib/hooks';
 import type { Persona, Reporte, ReporteEnvio } from '../../lib/tipos';
-import { Documento, imprimir, paginas } from '../../lib/reportes/Documento';
+import { Documento, imprimir, paginas } from '../../lib/reportes/DocumentoVista';
 import type { Contenido } from '../../lib/reportes/documento';
 import { COLA, ESTADO_ENVIO, marcaDe, momento, periodoEnvio, pieDe } from './util';
 
