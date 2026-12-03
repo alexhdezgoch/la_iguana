@@ -878,7 +878,7 @@ def classify_pending_mentions(
     ctx: CampaignContext,
     dry_run: bool = False,
     use_llm: bool = False,
-    limit: int = 500,
+    limit: int = 1000,
 ) -> dict[str, Any]:
     """Classify all pending ('Por procesar') mentions for a campaign."""
     pending = sb.select(

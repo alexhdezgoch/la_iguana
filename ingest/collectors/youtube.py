@@ -22,7 +22,7 @@ from ingest.text_utils import (
 APIFY_API = "https://api.apify.com/v2"
 YOUTUBE_ACTOR = "streamers~youtube-scraper"
 DEFAULT_RUN_CAP_USD = 0.80
-DEFAULT_WAIT_SECONDS = 120
+DEFAULT_WAIT_SECONDS = 240
 PUBLIC_SUBSCRIBER_THRESHOLD = 5000
 
 

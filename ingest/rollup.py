@@ -268,6 +268,16 @@ def recompute_rollups(
                     on_conflict="campana_id,entidad,entidad_id,fecha",
                     returning=False,
                 )
+        try:
+            hoy_ccs = ref_now.astimezone(CARACAS_TZ).date()
+            ini_ccs = hoy_ccs - timedelta(days=max(0, period_days - 1))
+            sb.update(
+                "campanas",
+                {"id": f"eq.{ctx.campana_id}"},
+                {"periodo_inicio": ini_ccs.isoformat(), "periodo_fin": hoy_ccs.isoformat()},
+            )
+        except Exception:
+            pass
 
     return {
         "campana_id": ctx.campana_id,
