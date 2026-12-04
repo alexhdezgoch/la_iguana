@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useParams } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
 import { useAcciones } from './Acciones';
 import { hoyDe, useCampanaOpcional, useCampanas, usePaginaActual } from './Campana';
 import { Icono, Logo, type NombreIcono } from './Iconos';
@@ -158,7 +159,11 @@ export function Layout() {
             ))}
             {titulo ? <span className="here">{titulo}</span> : null}
           </div>
-          {esDemo ? <span className="chip warn sp" title="Personas y partidos reales. Cifras, menciones y eventos inventados para la demostración.">Demo · escenario hipotético</span> : <span className="sp" />}
+          {esDemo ? (
+            <span className="sp" title="Personas y partidos reales. Cifras, menciones y eventos inventados para la demostración.">
+              <Badge variant="warning" label="Demo · escenario hipotético" />
+            </span>
+          ) : <span className="sp" />}
           <button type="button" className="btn bg" data-periodo="" onClick={(e) => abrirPeriodo(e.currentTarget)}><Icono n="eventos" />{periodo}</button>
           {destino ? (
             <Link className="btn bg bi" to={`${base}/alertas`} aria-label={`Alertas, ${abiertas} abiertas`}>
