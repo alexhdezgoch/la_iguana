@@ -1,23 +1,34 @@
-// Menciones de una campaña: lista con filtros (en la URL), cola de revisión, corrección de sentimiento y descarte.
-// Los totales de arriba son el corte guardado de la figura propia: no cambian al corregir una mención.
+// Menciones: bandeja editorial a pantalla completa (Astryx + layout tipo Linear/Front).
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSubMenu } from '@astryxdesign/core/DropdownMenu';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { TextInput } from '@astryxdesign/core/TextInput';
 import './Menciones.css';
 import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
-import { Carga, Vacio } from '../shell/Estados';
+import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useAcciones } from '../shell/Acciones';
 import { useNombres, useTabla } from '../lib/hooks';
-import { corto, cuando, num, pct, rango } from '../lib/formato';
+import { cuando, num, pct } from '../lib/formato';
 import type { Evento, FiguraCampana, Mencion, MencionFigura, Narrativa, NotaInterna, Persona, Sentimiento, Tema } from '../lib/tipos';
-import { CHIP_IMP, CHIP_SENT, PUNTO, SENTIMIENTOS, SIN, TEXTO_IMP, VISTAS, enVista, estadoDe, lista, momento, pendiente, sentimientoDe, type Vista } from './menciones/comun';
-import { Filtro, type Opcion } from './menciones/Filtro';
+import { SENTIMIENTOS, SIN, VISTAS, enVista, estadoDe, lista, momento, sentimientoDe, type Vista } from './menciones/comun';
+import { type Opcion } from './menciones/Filtro';
 import { Revision, hayCambios, type Borrador } from './menciones/Revision';
 
 type ClaveFiltro = 'canal' | 'figura' | 'tema' | 'narrativa' | 'sentimiento' | 'evento';
 const FILTROS: ClaveFiltro[] = ['canal', 'figura', 'tema', 'narrativa', 'sentimiento', 'evento'];
 
-/** Valores de la mención para un filtro. Una mención puede nombrar varias figuras. */
+const SENT_DOT: Record<Sentimiento, 'success' | 'neutral' | 'error'> = {
+  Favorable: 'success',
+  Neutral: 'neutral',
+  Desfavorable: 'error',
+};
+
 function valoresDe(m: Mencion, k: ClaveFiltro, figs: Map<string, string[]>): string[] {
   if (k === 'figura') { const f = figs.get(m.id) ?? (m.figura_id ? [m.figura_id] : []); return f.length ? f : [SIN]; }
   return [valorDe(m, k)];
@@ -43,6 +54,7 @@ export default function Menciones() {
   const { abrirAgregarUrl } = useAcciones();
   const [params, setParams] = useSearchParams();
   const [borradores, setBorradores] = useState<Record<string, Borrador | undefined>>({});
+  const [busqueda, setBusqueda] = useState('');
 
   const menciones = useTabla<Mencion>('menciones', { eq: { campana_id: cid }, orden: [['publicada_en', 'desc']] });
   const mf = useTabla<MencionFigura>('mencion_figuras', { eq: { campana_id: cid } });
@@ -81,21 +93,25 @@ export default function Menciones() {
     mf.datos.forEach((f) => m.set(f.mencion_id, [...(m.get(f.mencion_id) ?? []), f.figura_id]));
     return m;
   }, [mf.datos]);
+
   const todas = useMemo(
-    // Las que esperan proceso (sin fecha de publicación) van primero; luego las más recientes.
     () => [...menciones.datos].sort((a, b) => (a.publicada_en ? 1 : 0) - (b.publicada_en ? 1 : 0) || (Date.parse(momento(b)) || 0) - (Date.parse(momento(a)) || 0)),
     [menciones.datos],
   );
-  const filtradas = todas.filter((m) => FILTROS.every((k) => !elegidos[k].length || valoresDe(m, k, figsDe).some((v) => elegidos[k].includes(v))));
+
+  const q = busqueda.trim().toLowerCase();
+  const filtradas = todas.filter((m) => {
+    if (!FILTROS.every((k) => !elegidos[k].length || valoresDe(m, k, figsDe).some((v) => elegidos[k].includes(v)))) return false;
+    if (!q) return true;
+    return `${m.titulo ?? ''} ${m.resumen ?? ''} ${m.fuente ?? ''} ${m.canal}`.toLowerCase().includes(q);
+  });
   const items = filtradas.filter((m) => enVista(m, vista));
   const enEstaVista = todas.filter((m) => enVista(m, vista));
   const cuentaVista = (v: Vista) => filtradas.filter((m) => enVista(m, v)).length;
-  const pendientes = todas.filter(pendiente).length;
 
   const selId = params.get('m');
   const sel = items.find((m) => m.id === selId) ?? items[0] ?? null;
 
-  // Opciones de cada filtro, con conteos derivados de las menciones de la vista actual.
   const cuenta = (k: ClaveFiltro, v: string) => enEstaVista.filter((m) => valoresDe(m, k, figsDe).includes(v)).length;
   const conSin = (k: ClaveFiltro, ops: Opcion[], texto: string) => {
     const n = cuenta(k, SIN);
@@ -112,102 +128,202 @@ export default function Menciones() {
     sentimiento: conSin('sentimiento', SENTIMIENTOS.map((s) => ({ valor: s, texto: s, cuenta: cuenta('sentimiento', s) })), 'Sin clasificar'),
     evento: conSin('evento', eventos.datos.map((e) => ({ valor: e.id, texto: e.nombre, cuenta: cuenta('evento', e.id) })), 'Sin evento'),
   };
-  const ETIQUETA: Record<ClaveFiltro, [string, string]> = {
-    canal: ['Canal', 'Todos'], figura: ['Figura', 'Todas'], tema: ['Tema', 'Todos'], narrativa: ['Narrativa', 'Todas'], sentimiento: ['Sentimiento', 'Todos'], evento: ['Evento', 'Todos'],
+  const ETIQUETA: Record<ClaveFiltro, string> = {
+    canal: 'Canal', figura: 'Figura', tema: 'Tema', narrativa: 'Narrativa', sentimiento: 'Sentimiento', evento: 'Evento',
   };
-  const hayFiltros = FILTROS.some((k) => elegidos[k].length);
+
+  const totalFiltros = FILTROS.reduce((sum, k) => sum + elegidos[k].length, 0);
+  const hayFiltros = totalFiltros > 0 || Boolean(q);
+  const limpiarFiltros = () => {
+    setBusqueda('');
+    fijar(Object.fromEntries([...FILTROS.map((k) => [k, null]), ['m', null]]));
+  };
+  const alternarFiltro = (k: ClaveFiltro, v: string, checked: boolean) => {
+    const cur = elegidos[k];
+    const next = checked ? (cur.includes(v) ? cur : [...cur, v]) : cur.filter((x) => x !== v);
+    fijar({ [k]: next.length ? next.join(',') : null, m: null });
+  };
+  const etiquetaValor = (k: ClaveFiltro, v: string) => opciones[k].find((o) => o.valor === v)?.texto ?? v;
 
   const propia = figuras.datos.find((f) => f.figura_id === campana.figura_propia_id) ?? null;
-  const parte = (p: number | null) => (propia && p != null ? num((propia.menciones * p) / 100) : 'Sin datos');
+  const vistasVisibles = VISTAS.filter((v) => v !== 'Descartadas' || vista === 'Descartadas' || cuentaVista(v) > 0);
 
   return (
     <Carga estados={[menciones, mf, figuras, temas, narrativas, eventos]}>
       <main className="page pg-menciones">
-        <div className="ph">
-          <div>
-            <h1>Menciones</h1>
-            <p className="mu">{[propia?.nombre, campana.periodo_inicio ? rango(campana.periodo_inicio, campana.periodo_fin) : null, 'más recientes primero'].filter(Boolean).join(' · ')}</p>
+        {/* Single edge-to-edge command bar */}
+        <header className="m-bar">
+          <div className="m-bar-left">
+            <h1 className="m-h1">Menciones</h1>
+            {propia ? (
+              <span className="m-pulse" title={`Menciones de ${propia.nombre}`}>
+                <b>{num(propia.menciones)}</b>
+                <span className="m-dot-sep">·</span>
+                <span className="tf">{pct(propia.favorable, 0)} fav</span>
+                <span className="m-dot-sep">/</span>
+                <span className="tu">{pct(propia.desfavorable, 0)} desf</span>
+              </span>
+            ) : null}
           </div>
-          {puedeEditar ? (
-            <button type="button" className="btn bg" onClick={abrirAgregarUrl}><Icono n="mas" g={2} />Agregar URL</button>
+
+          <div className="m-bar-right">
+            <div className="m-search">
+              <TextInput
+                type="search"
+                size="sm"
+                label="Buscar menciones"
+                isLabelHidden
+                startIcon="search"
+                value={busqueda}
+                onChange={(val) => setBusqueda(val)}
+                placeholder="Buscar…"
+              />
+            </div>
+
+            <span className={totalFiltros ? 'filtro-activo' : undefined}>
+              <DropdownMenu
+                button={{
+                  label: totalFiltros ? `Filtrar (${totalFiltros})` : 'Filtrar',
+                  size: 'sm',
+                  variant: totalFiltros ? 'primary' : 'secondary',
+                }}
+                menuWidth={210}
+                footer={
+                  totalFiltros ? (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 6px' }}>
+                      <Button variant="ghost" size="sm" label="Limpiar filtros" onClick={limpiarFiltros} />
+                    </div>
+                  ) : undefined
+                }
+              >
+                {FILTROS.map((k) => (
+                  <DropdownMenuSubMenu
+                    key={k}
+                    label={elegidos[k].length ? `${ETIQUETA[k]} (${elegidos[k].length})` : ETIQUETA[k]}
+                    menuWidth={260}
+                  >
+                    {opciones[k].length ? (
+                      opciones[k].map((o) => (
+                        <DropdownMenuCheckboxItem
+                          key={o.valor}
+                          label={o.texto}
+                          value={elegidos[k].includes(o.valor)}
+                          onChange={(checked) => alternarFiltro(k, o.valor, checked)}
+                          endContent={<span className="mu">{o.cuenta}</span>}
+                        />
+                      ))
+                    ) : (
+                      <DropdownMenuItem label="Sin opciones" isDisabled />
+                    )}
+                  </DropdownMenuSubMenu>
+                ))}
+              </DropdownMenu>
+            </span>
+
+            {puedeEditar ? (
+              <span className="wana-primary-btn">
+                <Button variant="primary" size="sm" label="Agregar URL" icon={<Icono n="mas" g={2} />} onClick={abrirAgregarUrl} />
+              </span>
+            ) : null}
+          </div>
+        </header>
+
+        {/* Sub-bar: view switcher + active filter chips only */}
+        <div className="m-subbar">
+          <SegmentedControl
+            value={vista}
+            onChange={(v) => fijar({ vista: v === 'Todas' ? null : v, m: null })}
+            label="Filtrar por estado"
+            size="sm"
+          >
+            {vistasVisibles.map((v) => (
+              <SegmentedControlItem key={v} value={v} label={`${v} · ${cuentaVista(v)}`} />
+            ))}
+          </SegmentedControl>
+
+          {totalFiltros > 0 ? (
+            <div className="m-chips" aria-label="Filtros activos">
+              {FILTROS.flatMap((k) =>
+                elegidos[k].map((v) => (
+                  <button
+                    key={`${k}:${v}`}
+                    type="button"
+                    className="m-chip"
+                    onClick={() => alternarFiltro(k, v, false)}
+                    title="Quitar filtro"
+                  >
+                    <span className="mu">{ETIQUETA[k]}:</span> {etiquetaValor(k, v)} <span aria-hidden="true">×</span>
+                  </button>
+                )),
+              )}
+              <Button variant="ghost" size="sm" label="Limpiar" onClick={limpiarFiltros} />
+            </div>
           ) : null}
         </div>
 
         {!todas.length ? (
-          <Vacio titulo="Todavía no hay menciones en esta campaña"
-            accion={puedeEditar ? <button type="button" className="btn bg" onClick={abrirAgregarUrl}><Icono n="mas" g={2} />Agregar URL</button> : null}>
-            Las menciones llegan cuando la ingesta procesa las fuentes de la campaña.{puedeEditar ? ' Mientras tanto puedes sumar una nota o publicación a mano.' : ''}
-          </Vacio>
+          <div className="m-empty">
+            <EmptyState
+              title="Todavía no hay menciones en esta campaña"
+              description={`Las menciones llegan cuando la ingesta procesa las fuentes de la campaña.${puedeEditar ? ' Mientras tanto puedes sumar una nota o publicación a mano.' : ''}`}
+              actions={puedeEditar ? <span className="wana-primary-btn"><Button variant="primary" label="Agregar URL" icon={<Icono n="mas" g={2} />} onClick={abrirAgregarUrl} /></span> : undefined}
+            />
+          </div>
         ) : (
-          <>
-            <section className="kpis" aria-label="Totales">
-              {propia ? (
-                <>
-                  <div className="kpi" style={{ flexBasis: 150 }}><span className="kl">Total</span><span className="kv s">{num(propia.menciones)}</span><span className="mu" title={`Menciones de ${propia.nombre}`}>Menciones de {corto(propia)}</span></div>
-                  <div className="kpi" style={{ flexBasis: 150 }}><span className="kl">Favorables</span><span className="kv s tf">{parte(propia.favorable)}</span><span className="mu">{pct(propia.favorable, 0)}</span></div>
-                  <div className="kpi" style={{ flexBasis: 150 }}><span className="kl">Neutrales</span><span className="kv s">{parte(propia.neutral)}</span><span className="mu">{pct(propia.neutral, 0)}</span></div>
-                  <div className="kpi" style={{ flexBasis: 150 }}><span className="kl">Desfavorables</span><span className="kv s tu">{parte(propia.desfavorable)}</span><span className="mu">{pct(propia.desfavorable, 0)}</span></div>
-                </>
+          <div className="m-split">
+            {/* Left: dense 2-line triage list */}
+            <section className="m-list" aria-label="Lista de menciones">
+              {items.map((m) => {
+                const s = sentimientoDe(m) as Sentimiento | null;
+                const est = estadoDe(m, hayCambios(m, borradores[m.id], notaDe.get(m.id) ?? null));
+                const temaTxt = m.tema_id ? temaN.get(m.tema_id) : null;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="mi"
+                    aria-pressed={sel?.id === m.id}
+                    onClick={() => {
+                      fijar({ m: m.id });
+                      if (window.innerWidth < 900) window.setTimeout(() => document.querySelector('.pg-menciones .m-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+                    }}
+                  >
+                    <div className="mi-l1">
+                      <StatusDot variant={s ? SENT_DOT[s] : 'neutral'} label={s ?? 'Sin clasificar'} />
+                      <span className="mi-src">{m.fuente ?? 'Cuenta pública'}</span>
+                      <span className="mi-chan">{m.canal}</span>
+                      <span className="mi-time">{m.publicada_en ? cuando(m.publicada_en, hoy, zona) : 'Sin fecha'}</span>
+                    </div>
+                    <div className="mi-l2">
+                      <span className="mi-title">{m.titulo ?? m.url ?? 'Mención sin título'}</span>
+                      {m.importancia === 'alto' ? <Badge variant="warning" label="Alta" /> : null}
+                      {est.texto === 'Pendiente' ? <Badge variant="warning" label="Pendiente" /> : null}
+                      {est.texto === 'Sin guardar' ? <Badge variant="info" label="Sin guardar" /> : null}
+                      {temaTxt ? <span className="mi-tema">{temaTxt}</span> : null}
+                    </div>
+                  </button>
+                );
+              })}
+
+              {!items.length ? (
+                <div className="m-empty">
+                  <EmptyState
+                    isCompact
+                    title="Sin coincidencias"
+                    description={hayFiltros ? 'Quita un filtro o cambia la búsqueda.' : 'No hay menciones en esta vista.'}
+                    actions={hayFiltros ? <Button variant="secondary" size="sm" label="Limpiar filtros" onClick={limpiarFiltros} /> : undefined}
+                  />
+                </div>
               ) : null}
-              <div className="kpi" style={{ flexBasis: 150 }}><span className="kl">Pendientes</span><span className="kv s">{num(pendientes)}</span><span className="mu">Marcadas para revisión</span></div>
+
+              <footer className="m-list-foot">
+                <span>{num(items.length)} de {num(todas.length)}</span>
+                <span>Cuentas personales anonimizadas</span>
+              </footer>
             </section>
 
-            <div className="barra">
-              <div className="seg" role="group" aria-label="Filtrar por estado">
-                {VISTAS.filter((v) => v !== 'Descartadas' || vista === 'Descartadas' || cuentaVista(v) > 0).map((v) => (
-                  <button key={v} type="button" className="pill" aria-pressed={vista === v} onClick={() => fijar({ vista: v === 'Todas' ? null : v, m: null })}>{v} · {cuentaVista(v)}</button>
-                ))}
-              </div>
-              <div className="filtros">
-                {FILTROS.map((k) => (
-                  <Filtro key={k} nombre={ETIQUETA[k][0]} todos={ETIQUETA[k][1]} opciones={opciones[k]} elegidos={elegidos[k]}
-                    ancho={k === 'evento' ? 340 : 280} cambiar={(v) => fijar({ [k]: v.length ? v.join(',') : null, m: null })} />
-                ))}
-                {hayFiltros ? <button type="button" className="enlace-btn" onClick={() => fijar(Object.fromEntries([...FILTROS.map((k) => [k, null]), ['m', null]]))}>Quitar filtros</button> : null}
-              </div>
-            </div>
-
-            <div className="row">
-              <section className="tw c3" aria-label="Lista de menciones">
-                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  {items.map((m) => {
-                    const s = sentimientoDe(m) as Sentimiento | null;
-                    const est = estadoDe(m, hayCambios(m, borradores[m.id], notaDe.get(m.id) ?? null));
-                    const detalle = [m.tema_id ? temaN.get(m.tema_id) : null, m.narrativa_id ? narrN.get(m.narrativa_id) : 'Sin narrativa'].filter(Boolean).join(' · ');
-                    return (
-                      <button key={m.id} type="button" className="mi" aria-pressed={sel?.id === m.id} onClick={() => {
-                        fijar({ m: m.id });
-                        // En pantallas angostas el panel queda debajo de la lista: lo acercamos.
-                        if (window.innerWidth < 820) window.setTimeout(() => document.querySelector('.pg-menciones .rev')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
-                      }}>
-                        <span className="mm mu">
-                          {m.fuente ? <span className="b" style={{ color: '#454E48' }}>{m.fuente}</span> : null}
-                          <span>{m.canal}</span>
-                          <span>{m.publicada_en ? cuando(m.publicada_en, hoy, zona) : 'Sin fecha'}</span>
-                          {m.origen === 'Manual' ? <span className="chip own">Manual</span> : null}
-                        </span>
-                        <span className="b" style={{ fontSize: 15, lineHeight: '21px' }}>{m.titulo ?? m.url ?? 'Mención sin título'}</span>
-                        <span className="mm">
-                          {s ? <span className={CHIP_SENT[s]}><span className={PUNTO[s]} />{s}</span> : <span className="chip watch">Sin clasificar</span>}
-                          {m.importancia ? <span className={CHIP_IMP[m.importancia]}>Importancia {TEXTO_IMP[m.importancia].toLowerCase()}</span> : null}
-                          {detalle ? <span className="mu">{detalle}</span> : null}
-                          <span className={est.cls} style={{ marginLeft: 'auto' }}>{est.texto}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {!items.length ? (
-                    <div style={{ padding: '40px 20px', textAlign: 'center' }} className="mu">
-                      No hay menciones en esta vista.{hayFiltros ? ' Prueba quitando algún filtro.' : ''}
-                    </div>
-                  ) : null}
-                  <div className="mu" style={{ padding: '12px 16px', background: '#F1F3EF' }}>
-                    {propia ? `${num(items.length)} de ${num(propia.menciones)} menciones.` : `${num(items.length)} ${items.length === 1 ? 'mención' : 'menciones'} en esta vista.`}{' '}
-                    Las publicaciones de ciudadanos se muestran sin nombre ni usuario. No hay perfiles de personas privadas.
-                  </div>
-                </div>
-              </section>
-
+            {/* Right: full-height Linear-style detail pane */}
+            <section className="m-detail" aria-label="Detalle de la mención">
               {sel ? (
                 <Revision
                   key={sel.id}
@@ -229,13 +345,16 @@ export default function Menciones() {
                   verNotas={!esCliente}
                 />
               ) : (
-                <aside className="card c2 nada" aria-label="Revisión de la mención">
-                  <h2>{vista === 'Pendientes' ? 'Nada por revisar' : 'Sin mención elegida'}</h2>
-                  <p className="mu">No quedan menciones en esta vista.</p>
-                </aside>
+                <div className="m-empty">
+                  <EmptyState
+                    isCompact
+                    title={vista === 'Pendientes' ? 'Cola al día' : 'Selecciona una mención'}
+                    description="No quedan menciones en esta vista."
+                  />
+                </div>
               )}
-            </div>
-          </>
+            </section>
+          </div>
         )}
       </main>
     </Carga>

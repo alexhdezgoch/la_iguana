@@ -1,6 +1,12 @@
-// Panel de revisión de una mención: corrección de sentimiento, importancia, nota del analista, revisar y descartar.
+// Panel de revisión de una mención: barra de acciones superior + tabla de propiedades tipo Linear.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { Divider } from '@astryxdesign/core/Divider';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { TextArea } from '@astryxdesign/core/TextArea';
 import { db } from '../../lib/db';
 import { cuando } from '../../lib/formato';
 import type { Mencion, MencionFigura, NotaInterna, Persona, PersonaVisible, Sentimiento } from '../../lib/tipos';
@@ -8,10 +14,16 @@ import { useAcciones } from '../../shell/Acciones';
 import { useSesion } from '../../shell/Sesion';
 import { useCampana } from '../../shell/Campana';
 import { ahoraEn } from '../alertas/comun';
-import { CHIP_IMP, IMPORTANCIAS, PUNTO, SENTIMIENTOS, TEXTO_IMP, estadoDe, type Importancia } from './comun';
+import { IMPORTANCIAS, SENTIMIENTOS, TEXTO_IMP, estadoDe, type Importancia } from './comun';
 import { urlSegura } from '../../lib/url';
 
 export interface Borrador { sent?: Sentimiento | null; imp?: Importancia | null; nota?: string }
+
+const SENT_DOT: Record<Sentimiento, 'success' | 'neutral' | 'error'> = {
+  Favorable: 'success',
+  Neutral: 'neutral',
+  Desfavorable: 'error',
+};
 
 export function hayCambios(m: Mencion, b: Borrador | undefined, nota: NotaInterna | null): boolean {
   if (!b) return false;
@@ -25,22 +37,18 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
   m: Mencion;
   borrador: Borrador | undefined;
   setBorrador: (b: Borrador | undefined) => void;
-  /** Filas de mencion_figuras de esta mención. */
   figuras: MencionFigura[];
-  /** figura_id → nombre, de v_figuras_campana. */
   nombres: Map<string, string>;
   tema: string | null;
   narrativa: string | null;
   evento: { id: string; nombre: string } | null;
   nota: NotaInterna | null;
   personas: Map<string, Persona>;
-  /** Nombres visibles (v_personas_campana): sirven también al rol Cliente, que no lee personas. */
   visibles: Map<string, PersonaVisible>;
   base: string;
   hoy: string;
   zona: string;
   puedeEditar: boolean;
-  /** false para el rol Cliente: las notas internas no se le muestran. */
   verNotas: boolean;
 }) {
   const { aviso } = useAcciones();
@@ -50,7 +58,6 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
   const b = borrador ?? {};
   const sent = b.sent !== undefined ? b.sent : (m.sentimiento_manual ?? m.sentimiento);
   const campana = useCampana();
-  // Solo enlaces http(s): la fuente viene de los datos.
   const href = urlSegura(m.url);
   const imp = b.imp !== undefined ? b.imp : m.importancia;
   const textoNota = b.nota !== undefined ? b.nota : (nota?.texto ?? '');
@@ -61,16 +68,10 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
 
   const ids = figuras.length ? figuras.map((f) => f.figura_id) : m.figura_id ? [m.figura_id] : [];
   const revisor = m.revisada_por ? (personas.get(m.revisada_por)?.nombre ?? visibles.get(m.revisada_por)?.nombre_corto) : undefined;
-
-  const notaSent = !m.sentimiento
-    ? 'Sin clasificación automática todavía. Elige el sentimiento según tu lectura.'
-    : sent && sent !== m.sentimiento
-      ? `Clasificación automática: ${m.sentimiento}. Corregida a ${sent}.`
-      : 'Clasificación automática. Cámbiala si no coincide con tu lectura.';
+  const estadoVariant = est.texto === 'Pendiente' ? 'warning' : est.texto === 'Sin guardar' ? 'info' : 'neutral';
 
   async function guardar() {
     setGuardando(true);
-    // Reloj de la campaña (como las alertas): en la demo, "hoy" es la fecha de corte, no la fecha real.
     const ahora = ahoraEn(campana);
     try {
       const manual = sent && sent !== m.sentimiento ? sent : null;
@@ -81,7 +82,6 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
         revisada_por: persona?.id ?? null,
         revisada_en: ahora,
       });
-      // La figura principal lleva la misma corrección en mencion_figuras.
       const principal = figuras.find((f) => f.figura_id === m.figura_id);
       if (principal && principal.sentimiento_manual !== manual) await db.cambiar('mencion_figuras', principal.id, { sentimiento_manual: manual });
       if (verNotas) {
@@ -127,86 +127,151 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
   }
 
   return (
-    <aside className="card c2 rev" aria-label="Revisión de la mención">
-      <div className="ch"><span className="chip own">Revisión</span><span className={est.cls}>{est.texto}</span></div>
-      <h2 style={{ fontSize: 17, lineHeight: '24px' }}>{m.titulo ?? m.url ?? 'Mención sin título'}</h2>
-      <p className="mu">{[m.fuente, m.canal, m.publicada_en ? cuando(m.publicada_en, hoy, zona) : 'sin fecha de publicación'].filter(Boolean).join(' · ')}</p>
-      {m.resumen ? <p style={{ color: '#454E48' }}>{m.resumen}</p> : null}
-      {m.estado === 'Por procesar' ? (
-        <p className="well sm">{m.origen === 'Manual' ? 'Agregada a mano. ' : ''}En cola para procesar: el titular, la fecha y las cifras llegan cuando se procese el enlace.</p>
-      ) : null}
-
-      <div className="well" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <span className="kl">Sentimiento para la figura</span>
-        <div className="seg" role="group" aria-label="Sentimiento para la figura" style={{ alignSelf: 'flex-start', background: 'rgb(22 32 25 / .08)' }}>
-          {SENTIMIENTOS.map((s) => (
-            <button key={s} type="button" className="pill" aria-pressed={sent === s} disabled={!editable}
-              onClick={() => setBorrador({ ...b, sent: s })} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span className={PUNTO[s]} />{s}
-            </button>
-          ))}
+    <aside className="rev" aria-label="Revisión de la mención">
+      {/* Pinned action bar at the top of the detail pane */}
+      <div className="rev-bar">
+        <div className="rev-bar-left">
+          <Badge variant={estadoVariant} label={est.texto} />
+          {m.origen === 'Manual' ? <Badge variant="green" label="Manual" /> : null}
         </div>
-        <span className="mu">{notaSent}</span>
+        <div className="rev-bar-acts">
+          {puedeEditar ? (
+            descartada ? (
+              <span className="wana-primary-btn">
+                <Button variant="primary" size="sm" label="Restaurar" isLoading={guardando} onClick={() => void restaurar()} />
+              </span>
+            ) : (
+              <>
+                {cambios ? (
+                  <Button variant="ghost" size="sm" label="Deshacer" isDisabled={guardando} onClick={() => setBorrador(undefined)} />
+                ) : null}
+                <Button variant="ghost" size="sm" label="Descartar" isDisabled={guardando} onClick={() => void descartar()} />
+                <span className="wana-primary-btn">
+                  <Button variant="primary" size="sm" label="Guardar" isLoading={guardando} onClick={() => void guardar()} />
+                </span>
+              </>
+            )
+          ) : null}
+          {href ? <Button variant="secondary" size="sm" label="Fuente ↗" href={href} /> : null}
+        </div>
       </div>
 
-      <div className="dl">
-        <div>
-          <span className="kl">Importancia</span>
-          {editable ? (
-            <div className="seg imp" role="group" aria-label="Importancia">
-              {IMPORTANCIAS.map((i) => (
-                <button key={i} type="button" className="pill" aria-pressed={imp === i} onClick={() => setBorrador({ ...b, imp: i })}>{TEXTO_IMP[i]}</button>
-              ))}
+      {/* Editorial body */}
+      <div className="rev-body">
+        <div className="rev-meta">
+          <span className="mi-chan">{m.canal}</span>
+          <span>·</span>
+          <span className="b">{m.fuente ?? 'Cuenta pública'}</span>
+          <span>·</span>
+          <span>{m.publicada_en ? cuando(m.publicada_en, hoy, zona) : 'Sin fecha'}</span>
+        </div>
+        <h2 className="rev-title">{m.titulo ?? m.url ?? 'Mención sin título'}</h2>
+        {m.resumen ? <p className="rev-excerpt">{m.resumen}</p> : null}
+        {m.estado === 'Por procesar' ? (
+          <p className="rev-notice">En cola para procesar: los metadatos completos llegan al analizar el enlace.</p>
+        ) : null}
+
+        <Divider variant="subtle" />
+
+        {/* Linear-style 2-column property table */}
+        <dl className="props">
+          <div className="prop-row">
+            <dt>Sentimiento</dt>
+            <dd>
+              <SegmentedControl
+                value={sent ?? ''}
+                onChange={(v) => setBorrador({ ...b, sent: v as Sentimiento })}
+                label="Sentimiento para la figura"
+                size="sm"
+                isDisabled={!editable}
+              >
+                {SENTIMIENTOS.map((s) => (
+                  <SegmentedControlItem
+                    key={s}
+                    value={s}
+                    label={s}
+                    icon={<StatusDot variant={SENT_DOT[s]} label={s} />}
+                  />
+                ))}
+              </SegmentedControl>
+            </dd>
+          </div>
+
+          <div className="prop-row">
+            <dt>Importancia</dt>
+            <dd>
+              {editable ? (
+                <SegmentedControl
+                  value={imp ?? ''}
+                  onChange={(v) => setBorrador({ ...b, imp: v as Importancia })}
+                  label="Importancia"
+                  size="sm"
+                >
+                  {IMPORTANCIAS.map((i) => (
+                    <SegmentedControlItem key={i} value={i} label={TEXTO_IMP[i]} />
+                  ))}
+                </SegmentedControl>
+              ) : (
+                <span>{imp ? TEXTO_IMP[imp] : 'Sin asignar'}</span>
+              )}
+            </dd>
+          </div>
+
+          <div className="prop-row">
+            <dt>Tema</dt>
+            <dd>{tema ?? <span className="mu">Sin tema</span>}</dd>
+          </div>
+
+          <div className="prop-row">
+            <dt>Narrativa</dt>
+            <dd>{narrativa ?? <span className="mu">Sin narrativa</span>}</dd>
+          </div>
+
+          <div className="prop-row">
+            <dt>Evento</dt>
+            <dd>{evento ? <Link className="tl" to={`${base}/eventos/${evento.id}`}>{evento.nombre}</Link> : <span className="mu">Ninguno</span>}</dd>
+          </div>
+
+          <div className="prop-row">
+            <dt>Figuras</dt>
+            <dd>
+              {ids.length ? ids.map((id, i) => (
+                <span key={id}>{i ? ', ' : ''}<Link className="tl" to={`${base}/figuras/${id}`}>{nombres.get(id) ?? id}</Link></span>
+              )) : <span className="mu">Sin figuras</span>}
+            </dd>
+          </div>
+        </dl>
+
+        {verNotas ? (
+          <>
+            <Divider variant="subtle" />
+            <div className="rev-note">
+              {editable ? (
+                <TextArea
+                  label="Nota interna"
+                  description={nota ? `${personas.get(nota.autor_id ?? '')?.nombre ?? 'Equipo'} · ${cuando(nota.actualizada_en, hoy, zona)} · oculta al cliente` : 'Oculta al cliente'}
+                  placeholder="Añade contexto o motivo de la corrección…"
+                  value={textoNota}
+                  onChange={(val) => setBorrador({ ...b, nota: val })}
+                />
+              ) : (
+                <>
+                  <span className="kl">Nota interna</span>
+                  <p className="sm">{nota?.texto ?? 'Sin nota.'}</p>
+                </>
+              )}
             </div>
-          ) : imp ? <span className={CHIP_IMP[imp]} style={{ alignSelf: 'flex-start' }}>{TEXTO_IMP[imp]}</span> : <span className="b">Sin asignar</span>}
-        </div>
-        <div><span className="kl">Tema</span><span className="b">{tema ?? 'Sin tema'}</span></div>
-        <div><span className="kl">Narrativa</span><span className="b">{narrativa ?? 'Sin narrativa'}</span></div>
-        <div><span className="kl">Evento</span>{evento ? <Link className="tl" to={`${base}/eventos/${evento.id}`}>{evento.nombre}</Link> : <span className="b">Ninguno</span>}</div>
-        <div style={{ flexBasis: '100%' }}>
-          <span className="kl">Figuras nombradas</span>
-          {ids.length ? (
-            <span className="b">{ids.map((id, i) => (
-              <span key={id}>{i ? ', ' : ''}<Link className="tl" to={`${base}/figuras/${id}`}>{nombres.get(id) ?? id}</Link></span>
-            ))}</span>
-          ) : <span className="b">Sin figuras</span>}
-        </div>
+          </>
+        ) : null}
+
+        <p className="rev-audit">
+          {m.revisada
+            ? `Revisada${revisor ? ` por ${revisor}` : ''}${m.revisada_en ? ` · ${cuando(m.revisada_en, hoy, zona)}` : ''}. `
+            : ''}
+          {m.sentimiento && sent && sent !== m.sentimiento ? `Automática: ${m.sentimiento}. ` : ''}
+          {puedeEditar ? 'Correcciones registradas con autor y fecha.' : 'Solo lectura.'}
+        </p>
       </div>
-
-      {verNotas ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label htmlFor="nota-mencion" className="kl">Nota del analista</label>
-          {editable ? (
-            <textarea id="nota-mencion" className="ta" rows={3} placeholder="Por qué se corrige la clasificación" value={textoNota}
-              onChange={(e) => setBorrador({ ...b, nota: e.target.value })} />
-          ) : <p id="nota-mencion" className="sm">{nota?.texto ?? 'Sin nota.'}</p>}
-          {nota ? <span className="mu">Nota interna de {personas.get(nota.autor_id ?? '')?.nombre ?? 'el equipo'} · {cuando(nota.actualizada_en, hoy, zona)}. No la ve el cliente.</span> : <span className="mu">Nota interna. No la ve el cliente.</span>}
-        </div>
-      ) : null}
-
-      {puedeEditar ? (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          {descartada ? (
-            <button type="button" className="btn bp" disabled={guardando} onClick={() => void restaurar()}>Restaurar mención</button>
-          ) : (
-            <>
-              <button type="button" className="btn bp" disabled={guardando} onClick={() => void guardar()}>Guardar revisión</button>
-              {cambios ? <button type="button" className="btn bg" disabled={guardando} onClick={() => setBorrador(undefined)}>Deshacer cambios</button> : null}
-              <button type="button" className="btn bg" disabled={guardando} onClick={() => void descartar()}>Descartar</button>
-            </>
-          )}
-          {href ? <a className="btn bg" href={href} target="_blank" rel="noopener noreferrer">Abrir fuente</a> : null}
-        </div>
-      ) : href ? (
-        <div><a className="btn bg" href={href} target="_blank" rel="noopener noreferrer">Abrir fuente</a></div>
-      ) : null}
-
-      <p className="mu">
-        {m.revisada
-          ? `Revisada${revisor ? ` por ${revisor}` : ''}${m.revisada_en ? ` · ${cuando(m.revisada_en, hoy, zona)}` : ''}. `
-          : ''}
-        {puedeEditar ? 'Cada corrección manual queda registrada con autor y fecha. Los totales del periodo no cambian.' : 'Tu rol permite ver la revisión, no cambiarla.'}
-      </p>
     </aside>
   );
 }
