@@ -30,6 +30,10 @@ on:
         description: "Skip classify, rollup, alerts, and reports"
         type: boolean
         default: false
+      use_llm:
+        description: "Use OpenAI LLM for sentiment and Narrativas naming"
+        type: boolean
+        default: true
 
 concurrency:
   group: la-iguana-ingest-${{ github.event.inputs.campaign || 'presidenciales' }}
@@ -73,9 +77,13 @@ jobs:
           if [ "${{ github.event.inputs.skip_post }}" = "true" ]; then
             FLAGS="$FLAGS --skip-post"
           fi
+          if [ "${{ github.event.inputs.use_llm }}" != "false" ]; then
+            FLAGS="$FLAGS --use-llm"
+          fi
           python3 -m ingest.run \
             --campaign "$CAMPAIGN" \
             --platforms "$PLATFORMS" \
             --hours "$HOURS" \
             --max-spend "$MAX_SPEND" \
+            --trigger "${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}" \
             $FLAGS
