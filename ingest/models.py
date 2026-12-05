@@ -158,6 +158,7 @@ class RunConfig:
     campana_id: str
     since: datetime
     until: datetime
-    max_items_per_query: int = 100
+    # 0 means unlimited within [since, until], bounded only by spend guard.
+    max_items_per_query: int = 0
     dry_run: bool = False
     spend: SpendGuard = field(default_factory=SpendGuard)

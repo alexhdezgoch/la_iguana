@@ -84,6 +84,7 @@ jobs:
             --campaign "$CAMPAIGN" \
             --platforms "$PLATFORMS" \
             --hours "$HOURS" \
+            --max-items 0 \
             --max-spend "$MAX_SPEND" \
             --trigger "${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}" \
             $FLAGS

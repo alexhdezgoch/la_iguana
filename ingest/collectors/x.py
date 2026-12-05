@@ -30,6 +30,7 @@ PUBLIC_FOLLOWERS_THRESHOLD = 10_000
 REQUEST_TIMEOUT_S = 30
 PAGE_SLEEP_S = 0.3
 MAX_RETRIES = 3
+MAX_PAGES_UNLIMITED = 200
 USER_AGENT = "la-iguana-ingest/1.0"
 _NON_RETRYABLE_HTTP = {400, 401, 402, 403, 404}
 
@@ -230,9 +231,8 @@ def collect_x(
     if until_utc <= since_utc:
         return []
 
-    max_per_query = max(0, int(cfg.max_items_per_query))
-    if max_per_query == 0:
-        return []
+    raw_limit = int(cfg.max_items_per_query)
+    max_per_query: int | None = None if raw_limit <= 0 else raw_limit
 
     if requester is None:
         api_key = get_env(API_KEY_ENV, required=True)
@@ -251,9 +251,14 @@ def collect_x(
 
     since_ts = int(since_utc.timestamp())
     until_ts_initial = int(until_utc.timestamp())
-    max_pages_per_query = max(1, (max_per_query + 19) // 20 + 2)
+    max_pages_per_query = (
+        MAX_PAGES_UNLIMITED
+        if max_per_query is None
+        else max(1, (max_per_query + 19) // 20 + 2)
+    )
 
     seen_records: dict[str, MentionRecord] = {}
+    seen_urls: dict[str, str] = {}
     errors: list[str] = []
     success_pages = 0
 
@@ -265,12 +270,18 @@ def collect_x(
         pages_fetched = 0
         oldest_ts: int | None = None
 
-        while query_count < max_per_query and pages_fetched < max_pages_per_query:
+        while (
+            (max_per_query is None or query_count < max_per_query)
+            and pages_fetched < max_pages_per_query
+        ):
             q = f"{formatted_kw} lang:es since_time:{since_ts} until_time:{window_until}"
             cursor: str | None = None
             added_in_window = 0
 
-            while query_count < max_per_query and pages_fetched < max_pages_per_query:
+            while (
+                (max_per_query is None or query_count < max_per_query)
+                and pages_fetched < max_pages_per_query
+            ):
                 if not cfg.spend.can_spend(ESTIMATED_COST_PER_PAGE_USD):
                     break
 
@@ -296,9 +307,10 @@ def collect_x(
                 pages_fetched += 1
                 tweets = data.get("tweets") or []
                 new_in_page = 0
+                page_times: list[int] = []
 
                 for tweet in tweets:
-                    if query_count >= max_per_query:
+                    if max_per_query is not None and query_count >= max_per_query:
                         break
                     tid = str(tweet.get("id") or "").strip()
                     if not tid or tid in query_seen_ids:
@@ -310,6 +322,7 @@ def collect_x(
                     if dt_utc is None:
                         continue
                     ts_val = int(dt_utc.timestamp())
+                    page_times.append(ts_val)
                     if oldest_ts is None or ts_val < oldest_ts:
                         oldest_ts = ts_val
 
@@ -322,20 +335,35 @@ def collect_x(
                     if exclusions and any(ex in fold(text) for ex in exclusions):
                         continue
 
-                    if tid in seen_records:
-                        queries = seen_records[tid].extra.setdefault("queries", [])
+                    raw_url = clean_whitespace(tweet.get("url"))
+                    resolved_url = raw_url or f"https://x.com/i/web/status/{tid}"
+                    existing_key = (
+                        tid
+                        if tid in seen_records
+                        else seen_urls.get(resolved_url)
+                    )
+                    if existing_key is not None:
+                        queries = seen_records[existing_key].extra.setdefault("queries", [])
                         if kw not in queries:
                             queries.append(kw)
                             queries.sort()
                     else:
-                        seen_records[tid] = _tweet_to_record(
+                        rec = _tweet_to_record(
                             tweet, dt_utc, tracked_handles, kw
                         )
+                        seen_records[tid] = rec
+                        if rec.url:
+                            seen_urls[rec.url] = tid
                     query_count += 1
                     added_in_window += 1
 
                 cursor = data.get("next_cursor")
-                if not data.get("has_next_page") or not cursor or new_in_page == 0:
+                if (
+                    not data.get("has_next_page")
+                    or not cursor
+                    or new_in_page == 0
+                    or (page_times and all(t < since_ts for t in page_times))
+                ):
                     break
                 if sleep_s > 0:
                     time.sleep(sleep_s)
@@ -491,7 +519,7 @@ def _self_test() -> None:
     assert by_id["1003"].fuente == "MedioVerificado"
     assert by_id["1003"].importancia == "medio"
 
-    # Respects max_items_per_query
+    # Respects max_items_per_query when > 0
     small_cfg = RunConfig(
         campana_id="camp-test",
         since=since,
@@ -501,6 +529,17 @@ def _self_test() -> None:
     )
     small_recs = collect_x(ctx, small_cfg, requester=mock_requester, sleep_s=0)
     assert len(small_recs) == 2
+
+    # Unlimited mode (max_items_per_query=0) returns all in-window matches
+    unlimited_cfg = RunConfig(
+        campana_id="camp-test",
+        since=since,
+        until=until,
+        max_items_per_query=0,
+        spend=SpendGuard(max_usd=1.0),
+    )
+    unlimited_recs = collect_x(ctx, unlimited_cfg, requester=mock_requester, sleep_s=0)
+    assert len(unlimited_recs) == 3, f"Expected 3 unlimited records, got {len(unlimited_recs)}"
 
     # Total failure must surface RuntimeError and record $0 spend
     fail_cfg = RunConfig(

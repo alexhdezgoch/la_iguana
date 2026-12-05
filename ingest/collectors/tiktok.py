@@ -23,6 +23,7 @@ BASE_URL = "https://ensembledata.com/apis"
 UNIT_USD = 0.00133  # ensembledata_unit_cost_usd
 DEFAULT_TIMEOUT = 60
 MAX_RETRIES = 2
+MAX_PAGES_UNLIMITED = 50
 USER_AGENT = "la-iguana-ingest/1.0"
 
 Fetcher = Callable[[str, dict[str, Any], str], tuple[dict[str, Any], int]]
@@ -253,8 +254,13 @@ def collect_tiktok(
     tracked_handles = {h.lower() for h in handles}
     folded_exclusions = [fold(ex) for ex in ctx.exclusions() if ex.strip()]
 
-    max_items = max(1, cfg.max_items_per_query)
-    max_pages = max(1, min(10, (max_items + 9) // 10))
+    raw_limit = int(cfg.max_items_per_query)
+    max_items: int | None = None if raw_limit <= 0 else raw_limit
+    max_pages = (
+        MAX_PAGES_UNLIMITED
+        if max_items is None
+        else max(1, min(10, (max_items + 9) // 10))
+    )
 
     records: dict[str, MentionRecord] = {}
 
@@ -263,7 +269,7 @@ def collect_tiktok(
         cursor = 0
         pulled_for_handle = 0
         for _ in range(max_pages):
-            if pulled_for_handle >= max_items or not cfg.spend.can_spend(UNIT_USD):
+            if (max_items is not None and pulled_for_handle >= max_items) or not cfg.spend.can_spend(UNIT_USD):
                 break
             params: dict[str, Any] = {
                 "username": handle.lower().lstrip("@"),
@@ -311,7 +317,7 @@ def collect_tiktok(
                     _merge_record(records[aid], "account", handle)
                 else:
                     records[aid] = rec
-                if pulled_for_handle >= max_items:
+                if max_items is not None and pulled_for_handle >= max_items:
                     break
 
             if not isinstance(next_cursor, int) or next_cursor <= cursor:
@@ -325,7 +331,7 @@ def collect_tiktok(
         cursor = 0
         pulled_for_kw = 0
         for _ in range(max_pages):
-            if pulled_for_kw >= max_items or not cfg.spend.can_spend(UNIT_USD):
+            if (max_items is not None and pulled_for_kw >= max_items) or not cfg.spend.can_spend(UNIT_USD):
                 break
             params = {"name": keyword, "period": period}
             if cursor:
@@ -340,9 +346,17 @@ def collect_tiktok(
             if not items:
                 break
 
+            page_times = []
             for item in items:
                 if not isinstance(item, dict):
                     continue
+                aweme = item.get("aweme_info") if isinstance(item.get("aweme_info"), dict) else item
+                ct = aweme.get("create_time") if isinstance(aweme, dict) else None
+                if ct:
+                    try:
+                        page_times.append(int(ct))
+                    except (TypeError, ValueError):
+                        pass
                 res = _aweme_to_record(
                     item,
                     since_utc=since_utc,
@@ -360,10 +374,12 @@ def collect_tiktok(
                     _merge_record(records[aid], "keyword", keyword)
                 else:
                     records[aid] = rec
-                if pulled_for_kw >= max_items:
+                if max_items is not None and pulled_for_kw >= max_items:
                     break
 
             if not isinstance(next_cursor, int) or next_cursor <= cursor:
+                break
+            if page_times and all(t < since_ts for t in page_times):
                 break
             cursor = next_cursor
 
@@ -486,7 +502,7 @@ if __name__ == "__main__":
         campana_id="camp-test-tt",
         since=since,
         until=now,
-        max_items_per_query=20,
+        max_items_per_query=0,
         dry_run=False,
         spend=SpendGuard(max_usd=1.0),
     )

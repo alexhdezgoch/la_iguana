@@ -36,10 +36,55 @@ COLLECTORS: dict[str, Callable[[CampaignContext, RunConfig], list[MentionRecord]
     "facebook": collect_facebook,
 }
 
+PLATFORM_TO_CANAL: dict[str, str] = {
+    "news": "Medio digital",
+    "x": "X",
+    "instagram": "Instagram",
+    "tiktok": "TikTok",
+    "youtube": "YouTube",
+    "facebook": "Facebook",
+}
+
 
 def _parse_iso(value: str) -> datetime:
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _platform_since(
+    sb: SupabaseClient,
+    campana_id: str,
+    platform: str,
+    fallback_since: datetime,
+    until: datetime,
+) -> datetime:
+    """Return incremental watermark (latest publicada_en - 10m) for a platform, or fallback_since."""
+    canal = PLATFORM_TO_CANAL.get(platform)
+    if not canal:
+        return fallback_since
+    try:
+        rows = sb.select(
+            "menciones",
+            {
+                "campana_id": f"eq.{campana_id}",
+                "canal": f"eq.{canal}",
+                "estado": "neq.Descartada",
+                "order": "publicada_en.desc",
+            },
+            select="publicada_en",
+            limit=1,
+        )
+    except Exception:
+        return fallback_since
+    if not rows or not rows[0].get("publicada_en"):
+        return fallback_since
+    try:
+        latest_dt = _parse_iso(str(rows[0]["publicada_en"]))
+    except ValueError:
+        return fallback_since
+    if fallback_since < latest_dt <= until:
+        return max(fallback_since, latest_dt - timedelta(minutes=10))
+    return fallback_since
 
 
 def _start_ops_run(
@@ -132,30 +177,24 @@ def run_pipeline(
     since: datetime,
     until: datetime,
     max_spend: float = 5.0,
-    max_items: int = 100,
+    max_items: int = 0,
     dry_run: bool = False,
     use_llm: bool = False,
     send_email: bool = False,
     skip_collect: bool = False,
     skip_post: bool = False,
     trigger: str = "cli",
+    incremental: bool = True,
 ) -> dict[str, Any]:
     ctx = sb.load_campaign_context(campana_id)
     spend = SpendGuard(max_usd=max_spend)
-    cfg = RunConfig(
-        campana_id=campana_id,
-        since=since,
-        until=until,
-        max_items_per_query=max_items,
-        dry_run=dry_run,
-        spend=spend,
-    )
     run_id = _start_ops_run(sb, campana_id, platforms, since, until, trigger, dry_run)
 
     summary: dict[str, Any] = {
         "run_id": run_id,
         "campana_id": campana_id,
         "dry_run": dry_run,
+        "incremental": incremental,
         "window": {"since": since.isoformat(), "until": until.isoformat()},
         "collect": {},
         "insert": {},
@@ -170,12 +209,31 @@ def run_pipeline(
             if not fn:
                 summary["collect"][name] = {"error": f"Unknown platform: {name}"}
                 continue
+            effective_since = (
+                _platform_since(sb, campana_id, name, since, until)
+                if incremental
+                else since
+            )
+            platform_cfg = RunConfig(
+                campana_id=campana_id,
+                since=effective_since,
+                until=until,
+                max_items_per_query=max_items,
+                dry_run=dry_run,
+                spend=spend,
+            )
             try:
-                recs = fn(ctx, cfg)
+                recs = fn(ctx, platform_cfg)
                 collected.extend(recs)
-                summary["collect"][name] = {"count": len(recs)}
+                summary["collect"][name] = {
+                    "count": len(recs),
+                    "since": effective_since.isoformat(),
+                }
             except Exception as exc:
-                summary["collect"][name] = {"error": str(exc)}
+                summary["collect"][name] = {
+                    "error": str(exc),
+                    "since": effective_since.isoformat(),
+                }
 
         summary["insert"] = sb.insert_new_mentions(campana_id, collected, dry_run=dry_run)
 
@@ -224,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--since", help="Explicit ISO-8601 start timestamp (overrides --hours).")
     parser.add_argument("--until", help="Explicit ISO-8601 end timestamp (default: now UTC).")
     parser.add_argument("--max-spend", type=float, default=5.0, help="Hard USD spend cap per run.")
-    parser.add_argument("--max-items", type=int, default=100, help="Max items per query.")
+    parser.add_argument("--max-items", type=int, default=0, help="Max items per query (0 = unlimited within window, bounded by --max-spend).")
+    parser.add_argument("--no-incremental", action="store_true", help="Disable per-platform watermark lookback (use full --hours/--since window for backfills).")
     parser.add_argument("--dry-run", action="store_true", help="Do not call paid APIs or write to Supabase.")
     parser.add_argument("--use-llm", action="store_true", help="Use OpenAI-compatible LLM for sentiment.")
     parser.add_argument("--send-email", action="store_true", help="Send due reports via Resend.")
@@ -261,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         skip_collect=args.skip_collect,
         skip_post=args.skip_post,
         trigger=args.trigger,
+        incremental=not args.no_incremental,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0

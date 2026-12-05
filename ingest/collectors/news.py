@@ -129,16 +129,16 @@ def collect_news(
 
     exclusions = [fold(e) for e in ctx.exclusions() if e]
     fetch_fn = fetcher or _fetch_rss
-    max_per_query = max(0, int(cfg.max_items_per_query))
-    if max_per_query == 0:
-        return []
+    raw_limit = int(cfg.max_items_per_query)
+    max_per_query: int | None = None if raw_limit <= 0 else raw_limit
 
     seen: dict[tuple[str, str], MentionRecord] = {}
+    seen_urls: dict[str, tuple[str, str]] = {}
 
     for kw in keywords:
         kw_count = 0
         for day_str in utc_days:
-            if kw_count >= max_per_query:
+            if max_per_query is not None and kw_count >= max_per_query:
                 break
             full_query = _format_keyword_query(kw, day_str)
             raw_xml = fetch_fn(full_query)
@@ -146,7 +146,7 @@ def collect_news(
                 time.sleep(sleep_s)
 
             for item in parse_rss_items(raw_xml):
-                if kw_count >= max_per_query:
+                if max_per_query is not None and kw_count >= max_per_query:
                     break
                 pub_raw = item.get("pubDate", "")
                 if not pub_raw:
@@ -168,9 +168,15 @@ def collect_news(
                 if exclusions and any(ex in haystack for ex in exclusions):
                     continue
 
+                link = item.get("link", "")
                 dedup_key = (fold(base_title).strip(), fold(outlet).strip())
-                if dedup_key in seen:
-                    queries = seen[dedup_key].extra.setdefault("queries", [])
+                existing_key = (
+                    dedup_key
+                    if dedup_key in seen
+                    else (seen_urls.get(link) if link else None)
+                )
+                if existing_key is not None:
+                    queries = seen[existing_key].extra.setdefault("queries", [])
                     if kw not in queries:
                         queries.append(kw)
                         queries.sort()
@@ -183,7 +189,7 @@ def collect_news(
                     fuente_tipo="Medio digital",
                     titulo=base_title,
                     resumen=resumen,
-                    url=item.get("link", ""),
+                    url=link,
                     publicada_en=iso_utc(dt_utc),
                     extra={
                         "queries": [kw],
@@ -191,6 +197,8 @@ def collect_news(
                     },
                 )
                 seen[dedup_key] = rec
+                if link:
+                    seen_urls[link] = dedup_key
                 kw_count += 1
 
     records = list(seen.values())
@@ -263,7 +271,7 @@ def _self_test() -> None:
         queries_seen.append(q)
         return mock_xml
 
-    cfg = RunConfig(campana_id="camp-test", since=since, until=until, max_items_per_query=10)
+    cfg = RunConfig(campana_id="camp-test", since=since, until=until, max_items_per_query=0)
     recs = collect_news(ctx, cfg, fetcher=mock_fetcher, sleep_s=0)
     assert len(queries_seen) == 2, f"Expected 2 queries, got {queries_seen}"
     assert len(recs) == 1, f"Expected 1 deduped record, got {len(recs)}"

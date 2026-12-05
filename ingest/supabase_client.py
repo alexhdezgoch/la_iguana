@@ -9,6 +9,7 @@ from typing import Any
 
 from .env import get_env
 from .models import CampaignContext, MentionRecord
+from .text_utils import canonical_url
 
 
 class SupabaseClient:
@@ -153,7 +154,18 @@ class SupabaseClient:
         )
 
     def existing_urls(self, campana_id: str, urls: list[str]) -> set[str]:
-        clean = sorted({u for u in urls if u})
+        candidates: set[str] = set()
+        for u in urls:
+            if not u:
+                continue
+            raw = u.strip()
+            if not raw:
+                continue
+            candidates.add(raw)
+            canon = canonical_url(raw)
+            if canon:
+                candidates.add(canon)
+        clean = sorted(candidates)
         if not clean:
             return set()
         found: set[str] = set()
@@ -163,23 +175,43 @@ class SupabaseClient:
             quoted = ",".join(f'"{u.replace(chr(34), "")}"' for u in chunk)
             rows = self.select("menciones", {"campana_id": f"eq.{campana_id}", "url": f"in.({quoted})"}, select="url")
             for r in rows:
-                if r.get("url"):
-                    found.add(r["url"])
+                row_url = r.get("url")
+                if row_url:
+                    found.add(row_url)
+                    canon = canonical_url(row_url)
+                    if canon:
+                        found.add(canon)
         return found
 
     def insert_new_mentions(self, campana_id: str, records: list[MentionRecord], dry_run: bool = False) -> dict[str, int]:
-        """Deduplicate by URL within campaign and insert new rows into public.menciones."""
+        """Deduplicate by canonical URL (or content key when URL is missing) and insert new rows."""
         unique: dict[str, MentionRecord] = {}
+        lookup_urls: list[str] = []
         no_url: list[MentionRecord] = []
+        seen_no_url: set[tuple[str, str, str]] = set()
         for rec in records:
-            if rec.url:
-                unique.setdefault(rec.url, rec)
+            raw_url = (rec.url or "").strip()
+            canon = canonical_url(raw_url)
+            if canon:
+                lookup_urls.append(canon)
+                if raw_url and raw_url != canon:
+                    lookup_urls.append(raw_url)
+                if canon not in unique:
+                    rec.url = canon
+                    unique[canon] = rec
             else:
-                no_url.append(rec)
+                key = (
+                    rec.canal,
+                    (rec.titulo or "").strip().lower(),
+                    (rec.publicada_en or "")[:16],
+                )
+                if key not in seen_no_url:
+                    seen_no_url.add(key)
+                    no_url.append(rec)
         if dry_run:
             return {"received": len(records), "new": len(unique) + len(no_url), "inserted": 0}
-        existing = self.existing_urls(campana_id, list(unique.keys()))
-        to_insert = [rec.to_db_row(campana_id) for url, rec in unique.items() if url not in existing]
+        existing = self.existing_urls(campana_id, lookup_urls)
+        to_insert = [rec.to_db_row(campana_id) for canon, rec in unique.items() if canon not in existing]
         to_insert.extend(rec.to_db_row(campana_id) for rec in no_url)
         inserted = 0
         for i in range(0, len(to_insert), 50):

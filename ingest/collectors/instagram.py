@@ -25,6 +25,7 @@ BASE_URL = "https://ensembledata.com/apis"
 UNIT_USD = 0.00133  # ensembledata_unit_cost_usd
 DEFAULT_TIMEOUT = 60
 MAX_RETRIES = 2
+MAX_PAGES_UNLIMITED = 50
 USER_AGENT = "la-iguana-ingest/1.0"
 
 _POST_TYPES = {
@@ -266,8 +267,13 @@ def collect_instagram(
     tracked_handles = {h.lower() for h in handles}
     folded_exclusions = [fold(ex) for ex in ctx.exclusions() if ex.strip()]
 
-    max_items = max(1, cfg.max_items_per_query)
-    max_pages = max(1, min(10, (max_items + 9) // 10))
+    raw_limit = int(cfg.max_items_per_query)
+    max_items: int | None = None if raw_limit <= 0 else raw_limit
+    max_pages = (
+        MAX_PAGES_UNLIMITED
+        if max_items is None
+        else max(1, min(10, (max_items + 9) // 10))
+    )
 
     records: dict[str, MentionRecord] = {}
     errors: list[str] = []
@@ -298,9 +304,10 @@ def collect_instagram(
             continue
 
         cursor = ""
+        seen_cursors: set[str] = set()
         pulled_for_handle = 0
         for _ in range(max_pages):
-            if pulled_for_handle >= max_items or not cfg.spend.can_spend(UNIT_USD):
+            if (max_items is not None and pulled_for_handle >= max_items) or not cfg.spend.can_spend(UNIT_USD):
                 break
             params: dict[str, Any] = {
                 "user_id": int(uid),
@@ -354,12 +361,18 @@ def collect_instagram(
                     _merge_record(records[code], "account", handle)
                 else:
                     records[code] = rec
-                if pulled_for_handle >= max_items:
+                if max_items is not None and pulled_for_handle >= max_items:
                     break
 
-            cursor = data.get("last_cursor") or ""
-            if not cursor or (page_times and all(t < since_ts for t in page_times)):
+            next_cursor = data.get("last_cursor") or ""
+            if (
+                not next_cursor
+                or next_cursor in seen_cursors
+                or (page_times and all(t < since_ts for t in page_times))
+            ):
                 break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
 
     # 2. Hashtag searches from active campaign keywords
     seen_slugs: set[str] = set()
@@ -370,9 +383,10 @@ def collect_instagram(
         seen_slugs.add(slug)
 
         cursor = ""
+        seen_cursors = set()
         pulled_for_tag = 0
         for _ in range(max_pages):
-            if pulled_for_tag >= max_items or not cfg.spend.can_spend(UNIT_USD):
+            if (max_items is not None and pulled_for_tag >= max_items) or not cfg.spend.can_spend(UNIT_USD):
                 break
             params = {"name": slug}
             if cursor:
@@ -427,12 +441,18 @@ def collect_instagram(
                     _merge_record(records[code], "hashtag", f"#{slug}")
                 else:
                     records[code] = rec
-                if pulled_for_tag >= max_items:
+                if max_items is not None and pulled_for_tag >= max_items:
                     break
 
-            cursor = data.get("nextCursor") or ""
-            if not cursor or (recent_times and all(t < since_ts for t in recent_times)):
+            next_cursor = data.get("nextCursor") or ""
+            if (
+                not next_cursor
+                or next_cursor in seen_cursors
+                or (recent_times and all(t < since_ts for t in recent_times))
+            ):
                 break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
 
     if success_calls == 0 and errors:
         raise RuntimeError(
@@ -562,7 +582,7 @@ if __name__ == "__main__":
         campana_id="camp-test-ig",
         since=since,
         until=now,
-        max_items_per_query=20,
+        max_items_per_query=0,
         dry_run=False,
         spend=SpendGuard(max_usd=1.0),
     )

@@ -24,6 +24,8 @@ YOUTUBE_ACTOR = "streamers~youtube-scraper"
 DEFAULT_RUN_CAP_USD = 0.80
 DEFAULT_WAIT_SECONDS = 420
 PUBLIC_SUBSCRIBER_THRESHOLD = 5000
+UNLIMITED_MAX_RESULTS = 500
+ESTIMATED_USD_PER_RESULT = 0.005
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -183,6 +185,7 @@ def normalize_youtube_items(
     }
 
     seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
     records: list[MentionRecord] = []
 
     for v in raw_items:
@@ -191,7 +194,7 @@ def normalize_youtube_items(
         if not url and vid:
             url = f"https://www.youtube.com/watch?v={vid}"
         dedup_key = vid or url
-        if not dedup_key or dedup_key in seen_ids:
+        if not dedup_key or dedup_key in seen_ids or (url and url in seen_urls):
             continue
 
         dt_utc = _parse_iso_utc(v.get("date"))
@@ -214,6 +217,8 @@ def normalize_youtube_items(
             continue
 
         seen_ids.add(dedup_key)
+        if url:
+            seen_urls.add(url)
 
         subs = _to_int(v.get("numberOfSubscribers"))
         views = _to_int(v.get("viewCount"))
@@ -272,16 +277,21 @@ def collect_youtube(
     token = get_env("APIFY_API_KEY", required=True)
     assert token is not None
 
-    max_results = max(1, int(cfg.max_items_per_query))
+    raw_limit = int(cfg.max_items_per_query)
+    base_max_results = UNLIMITED_MAX_RESULTS if raw_limit <= 0 else raw_limit
     raw_items: list[dict[str, Any]] = []
 
     if handles and cfg.spend.remaining() > 0:
         cap = min(DEFAULT_RUN_CAP_USD, cfg.spend.remaining())
+        max_affordable = max(
+            1, int(cfg.spend.remaining() / (ESTIMATED_USD_PER_RESULT * len(handles)))
+        )
+        effective_max = min(base_max_results, max_affordable)
         channel_payload = {
             "startUrls": [{"url": _channel_url(h)} for h in handles],
-            "maxResults": max_results,
-            "maxResultsShorts": max_results,
-            "maxResultStreams": max_results,
+            "maxResults": effective_max,
+            "maxResultsShorts": effective_max,
+            "maxResultStreams": effective_max,
             "oldestPostDate": _as_utc(cfg.since).strftime("%Y-%m-%d"),
         }
         items, usd = _run_apify_actor(
@@ -296,9 +306,13 @@ def collect_youtube(
 
     if keywords and cfg.spend.remaining() > 0:
         cap = min(DEFAULT_RUN_CAP_USD, cfg.spend.remaining())
+        max_affordable = max(
+            1, int(cfg.spend.remaining() / (ESTIMATED_USD_PER_RESULT * len(keywords)))
+        )
+        effective_max = min(base_max_results, max_affordable)
         search_payload = {
             "searchQueries": keywords,
-            "maxResults": max_results,
+            "maxResults": effective_max,
             "maxResultsShorts": 0,
             "maxResultStreams": 0,
             "dateFilter": _date_filter_for_window(cfg.since, cfg.until),

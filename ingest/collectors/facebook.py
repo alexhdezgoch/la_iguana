@@ -26,6 +26,7 @@ MAX_URLS_PER_BATCH = 20
 DEFAULT_WAIT_SECONDS = 480
 DEFAULT_POLL_INTERVAL = 4.0
 PUBLIC_FOLLOWER_THRESHOLD = 5000
+UNLIMITED_LIMIT_PER_INPUT = 500
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -174,13 +175,14 @@ def normalize_facebook_posts(
     }
 
     seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
     records: list[MentionRecord] = []
 
     for x in raw_posts:
         pid = str(x.get("post_id") or "").strip()
         url = str(x.get("url") or "").strip()
         dedup_key = pid or url
-        if not dedup_key or dedup_key in seen_ids:
+        if not dedup_key or dedup_key in seen_ids or (url and url in seen_urls):
             continue
 
         dt_utc = _parse_iso_utc(x.get("date_posted"))
@@ -196,6 +198,8 @@ def normalize_facebook_posts(
             continue
 
         seen_ids.add(dedup_key)
+        if url:
+            seen_urls.add(url)
 
         page_url = str(x.get("page_url") or "")
         page_slug = page_url.rstrip("/").rsplit("/", 1)[-1] if page_url else ""
@@ -259,7 +263,8 @@ def collect_facebook(
     assert key is not None
 
     urls = [_page_url(h) for h in handles]
-    limit_per_input = max(1, int(cfg.max_items_per_query))
+    raw_limit = int(cfg.max_items_per_query)
+    limit_per_input = UNLIMITED_LIMIT_PER_INPUT if raw_limit <= 0 else raw_limit
     raw_posts: list[dict[str, Any]] = []
 
     for i in range(0, len(urls), MAX_URLS_PER_BATCH):

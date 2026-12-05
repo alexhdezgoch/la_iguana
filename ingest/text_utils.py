@@ -3,7 +3,66 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import urllib.parse
 from datetime import datetime, timezone
+
+_HOST_ALIASES: dict[str, str] = {
+    "twitter.com": "x.com",
+    "mobile.twitter.com": "x.com",
+    "m.twitter.com": "x.com",
+    "www.twitter.com": "x.com",
+    "m.facebook.com": "www.facebook.com",
+    "mbasic.facebook.com": "www.facebook.com",
+    "m.youtube.com": "www.youtube.com",
+}
+
+_TRACKING_PARAMS: frozenset[str] = frozenset(
+    {
+        "fbclid",
+        "gclid",
+        "igshid",
+        "s",
+        "t",
+        "ref_src",
+        "ref_url",
+        "si",
+        "feature",
+        "pp",
+    }
+)
+
+
+def canonical_url(url: str | None) -> str | None:
+    """Normalize a mention URL for cross-run deduplication."""
+    if not url:
+        return None
+    raw = url.strip()
+    if not raw:
+        return None
+    parts = urllib.parse.urlsplit(raw)
+    if not parts.scheme or not parts.netloc:
+        return raw
+
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    host = _HOST_ALIASES.get(host, host)
+    port = parts.port
+    if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        netloc = f"{host}:{port}"
+    else:
+        netloc = host
+
+    path = parts.path
+    if path and path != "/":
+        path = path.rstrip("/") or "/"
+
+    filtered_qs = sorted(
+        (k, v)
+        for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+    )
+    query = urllib.parse.urlencode(filtered_qs)
+    return urllib.parse.urlunsplit((scheme, netloc, path, query, ""))
 
 
 def fold(text: str | None) -> str:

@@ -878,14 +878,15 @@ def classify_pending_mentions(
     ctx: CampaignContext,
     dry_run: bool = False,
     use_llm: bool = False,
-    limit: int = 1000,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Classify all pending ('Por procesar') mentions for a campaign."""
-    pending = sb.select(
-        "menciones",
-        {"campana_id": f"eq.{ctx.campana_id}", "estado": "eq.Por procesar"},
-        limit=limit,
-    )
+    filters = {"campana_id": f"eq.{ctx.campana_id}", "estado": "eq.Por procesar"}
+    if hasattr(sb, "select_all"):
+        max_rows = limit if (limit is not None and limit > 0) else 50000
+        pending = sb.select_all("menciones", params=filters, max_rows=max_rows)
+    else:
+        pending = sb.select("menciones", filters, limit=limit if (limit is not None and limit > 0) else None)
     summary: dict[str, Any] = {
         "campana_id": ctx.campana_id,
         "pending": len(pending),
@@ -910,6 +911,8 @@ def classify_pending_mentions(
     mencion_figuras_rows: list[dict[str, Any]] = []
 
     for mention in pending:
+        if mention.get("estado") != "Por procesar":
+            continue
         mention_id = mention.get("id")
         titulo = clean_whitespace(mention.get("titulo"))
         resumen = clean_whitespace(mention.get("resumen"))
@@ -951,8 +954,9 @@ def classify_pending_mentions(
             existing_evento_id=mention.get("evento_id"),
         )
 
-        sentimiento: str | None = None
-        if llm_enabled:
+        existing_sentimiento = mention.get("sentimiento")
+        sentimiento: str | None = existing_sentimiento if existing_sentimiento in VALID_SENTIMIENTOS else None
+        if llm_enabled and mention.get("estado") == "Por procesar" and not mention.get("sentimiento"):
             sentimiento = classify_sentiment_llm(
                 full_text,
                 figura_nombre=figura_names.get(primary_figura_id) if primary_figura_id else None,
