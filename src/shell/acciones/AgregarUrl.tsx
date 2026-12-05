@@ -46,9 +46,9 @@ export function AgregarUrl({ cerrar }: { panel: Panel; cerrar: () => void }) {
   const campana = campanas.find((c) => c.id === cid) ?? null;
   const puede = !!cid && EDITA.includes(roles.datos[cid] ?? null);
 
-  const figuras = useTabla<FiguraCampana>('v_figuras_campana', { eq: { campana_id: cid }, orden: 'orden' }, puede);
-  const temas = useTabla<Tema>('temas', { eq: { campana_id: cid }, orden: 'orden' }, puede);
-  const eventos = useTabla<Evento>('eventos', { eq: { campana_id: cid }, orden: [['fecha_inicio', 'desc']] }, puede);
+  const figuras = useTabla<FiguraCampana>('v_figuras_campana', { eq: { campana_id: cid }, orden: 'orden' }, !!cid);
+  const temas = useTabla<Tema>('temas', { eq: { campana_id: cid }, orden: 'orden' }, !!cid);
+  const eventos = useTabla<Evento>('eventos', { eq: { campana_id: cid }, orden: [['fecha_inicio', 'desc']] }, !!cid);
 
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
@@ -226,7 +226,9 @@ export function AgregarUrl({ cerrar }: { panel: Panel; cerrar: () => void }) {
 
               <div className="au-f">
                 <span className="au-lb">Figuras mencionadas</span>
-                {figuras.datos.length ? (
+                {figuras.cargando ? (
+                  <span className="au-note">Cargando figuras…</span>
+                ) : figuras.datos.length ? (
                   <div className="au-tgs">
                     {figuras.datos.map((f) => (
                       <button key={f.figura_id} type="button" className="au-tg" aria-pressed={!!elegidas[f.figura_id]} onClick={() => alternar(f.figura_id)}>

@@ -13,7 +13,8 @@ import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
 import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useAcciones } from '../shell/Acciones';
-import { useNombres, useTabla } from '../lib/hooks';
+import { db } from '../lib/db';
+import { useConsulta, useNombres, useTabla } from '../lib/hooks';
 import { cuando, num, pct } from '../lib/formato';
 import type { Evento, FiguraCampana, Mencion, MencionFigura, Narrativa, NotaInterna, Persona, Sentimiento, Tema } from '../lib/tipos';
 import { SENTIMIENTOS, SIN, VISTAS, enVista, estadoDe, lista, momento, sentimientoDe, type Vista } from './menciones/comun';
@@ -58,7 +59,26 @@ export default function Menciones() {
   const [limiteLista, setLimiteLista] = useState(100);
 
   const menciones = useTabla<Mencion>('menciones', { eq: { campana_id: cid }, orden: [['publicada_en', 'desc']] });
+  const pendientes = useTabla<Mencion>('menciones', {
+    eq: { campana_id: cid, requiere_revision: true, revisada: false },
+    neq: { estado: 'Descartada' },
+    orden: [['publicada_en', 'desc']],
+  });
   const mf = useTabla<MencionFigura>('mencion_figuras', { eq: { campana_id: cid } });
+  const idsPendientes = useMemo(() => pendientes.datos.map((m) => m.id), [pendientes.datos]);
+  const mfPendientes = useConsulta<MencionFigura[]>(
+    async () => {
+      if (!idsPendientes.length) return [];
+      const lotes: Promise<MencionFigura[]>[] = [];
+      for (let i = 0; i < idsPendientes.length; i += 100) {
+        lotes.push(db.listar<MencionFigura>('mencion_figuras', { eq: { campana_id: cid, mencion_id: idsPendientes.slice(i, i + 100) } }));
+      }
+      return (await Promise.all(lotes)).flat();
+    },
+    [cid, idsPendientes],
+    [],
+    ['mencion_figuras'],
+  );
   const figuras = useTabla<FiguraCampana>('v_figuras_campana', { eq: { campana_id: cid }, orden: 'orden' });
   const temas = useTabla<Tema>('temas', { eq: { campana_id: cid }, orden: 'orden' });
   const narrativas = useTabla<Narrativa>('narrativas', { eq: { campana_id: cid }, orden: [['menciones', 'desc']] });
@@ -89,16 +109,27 @@ export default function Menciones() {
     return m;
   }, [notas.datos]);
 
+  const mfTodas = useMemo(() => {
+    const porId = new Map<string, MencionFigura>();
+    mf.datos.forEach((f) => porId.set(f.id, f));
+    mfPendientes.datos.forEach((f) => { if (!porId.has(f.id)) porId.set(f.id, f); });
+    return [...porId.values()];
+  }, [mf.datos, mfPendientes.datos]);
+
   const figsDe = useMemo(() => {
     const m = new Map<string, string[]>();
-    mf.datos.forEach((f) => m.set(f.mencion_id, [...(m.get(f.mencion_id) ?? []), f.figura_id]));
+    mfTodas.forEach((f) => m.set(f.mencion_id, [...(m.get(f.mencion_id) ?? []), f.figura_id]));
     return m;
-  }, [mf.datos]);
+  }, [mfTodas]);
 
-  const todas = useMemo(
-    () => [...menciones.datos].sort((a, b) => (a.publicada_en ? 1 : 0) - (b.publicada_en ? 1 : 0) || (Date.parse(momento(b)) || 0) - (Date.parse(momento(a)) || 0)),
-    [menciones.datos],
-  );
+  const todas = useMemo(() => {
+    const porId = new Map<string, Mencion>();
+    menciones.datos.forEach((m) => porId.set(m.id, m));
+    pendientes.datos.forEach((m) => { if (!porId.has(m.id)) porId.set(m.id, m); });
+    return [...porId.values()].sort(
+      (a, b) => (a.publicada_en ? 1 : 0) - (b.publicada_en ? 1 : 0) || (Date.parse(momento(b)) || 0) - (Date.parse(momento(a)) || 0),
+    );
+  }, [menciones.datos, pendientes.datos]);
 
   const q = busqueda.trim().toLowerCase();
   const filtradas = todas.filter((m) => {
@@ -150,7 +181,7 @@ export default function Menciones() {
   const vistasVisibles = VISTAS.filter((v) => v !== 'Descartadas' || vista === 'Descartadas' || cuentaVista(v) > 0);
 
   return (
-    <Carga estados={[menciones, mf, figuras, temas, narrativas, eventos]}>
+    <Carga estados={[menciones, pendientes, mf, figuras, temas, narrativas, eventos]}>
       <main className="page pg-menciones">
         {/* Single edge-to-edge command bar */}
         <header className="m-bar">
@@ -342,7 +373,7 @@ export default function Menciones() {
                   m={sel}
                   borrador={borradores[sel.id]}
                   setBorrador={(b) => setBorradores((x) => ({ ...x, [sel.id]: b }))}
-                  figuras={mf.datos.filter((f) => f.mencion_id === sel.id)}
+                  figuras={mfTodas.filter((f) => f.mencion_id === sel.id)}
                   nombres={nombres}
                   tema={sel.tema_id ? temaN.get(sel.tema_id) ?? null : null}
                   narrativa={sel.narrativa_id ? narrN.get(sel.narrativa_id) ?? null : null}

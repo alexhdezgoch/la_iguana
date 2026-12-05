@@ -191,6 +191,11 @@
   border-bottom: 1px solid var(--div);
   background: #FAFBF9;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.pg-figura .fg-tabbar > * {
+  flex: 0 0 auto;
+  width: max-content;
 }
 
 /* Main tab panel */

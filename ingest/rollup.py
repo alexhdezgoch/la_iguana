@@ -1,4 +1,4 @@
-"""Rollup aggregator: recomputes figura_metricas and series_diarias from processed menciones."""
+"""Rollup aggregator: recomputes figura_metricas, series_diarias, temas, and tema_figuras from processed menciones."""
 from __future__ import annotations
 
 import json
@@ -94,7 +94,7 @@ def recompute_rollups(
     dry_run: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Aggregate processed menciones over the last period_days into figura_metricas and series_diarias."""
+    """Aggregate processed menciones over the last period_days into figura_metricas, series_diarias, temas, and tema_figuras."""
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     since_utc = now_utc - timedelta(days=period_days)
     periodo = f"{period_days}d"
@@ -149,6 +149,12 @@ def recompute_rollups(
         lambda: {"menciones": 0, "favorable": 0, "neutral": 0, "desfavorable": 0, "alcance": 0}
     )
 
+    # Accumulators per tema_id and per (tema_id, figura_id).
+    tema_counts: dict[str, int] = defaultdict(int)
+    tema_fig_stats: dict[tuple[str, str], dict[str, int]] = defaultdict(
+        lambda: {"menciones": 0, "fav": 0, "neu": 0, "desf": 0}
+    )
+
     def _add_daily(entidad: str, entidad_id: str, fecha_str: str, sent: str, alcance: int) -> None:
         bucket = daily[(entidad, entidad_id, fecha_str)]
         bucket["menciones"] += 1
@@ -173,9 +179,10 @@ def recompute_rollups(
         # Campaign-level daily series.
         _add_daily("campana", ctx.campana_id, fecha_str, sent, alcance)
 
-        # Tema-level daily series.
+        # Tema-level daily series and counts.
         tema_id = m.get("tema_id")
         if tema_id:
+            tema_counts[tema_id] += 1
             _add_daily("tema", tema_id, fecha_str, sent, alcance)
 
         # Evento-level daily series.
@@ -214,6 +221,15 @@ def recompute_rollups(
             else:
                 st["neu"] += 1
             _add_daily("figura", fid, fecha_str, fig_sent, alcance)
+            if tema_id:
+                tf_st = tema_fig_stats[(tema_id, fid)]
+                tf_st["menciones"] += 1
+                if fig_sent == "Favorable":
+                    tf_st["fav"] += 1
+                elif fig_sent == "Desfavorable":
+                    tf_st["desf"] += 1
+                else:
+                    tf_st["neu"] += 1
 
     # Ensure every campaign figure gets a metric row (even if 0 mentions).
     all_figura_ids = [f["id"] for f in ctx.figuras if f.get("id")]
@@ -264,6 +280,67 @@ def recompute_rollups(
             }
         )
 
+    hoy_ccs = now_utc.astimezone(CARACAS_TZ).date()
+
+    # Ensure every campaign topic gets updated (even if 0 mentions).
+    all_tema_ids = [t["id"] for t in ctx.temas if t.get("id")]
+    for tid in tema_counts:
+        if tid not in all_tema_ids:
+            all_tema_ids.append(tid)
+
+    total_topic_mentions = sum(tema_counts[tid] for tid in all_tema_ids)
+    tema_updates: list[tuple[str, dict[str, Any]]] = []
+    for tid in all_tema_ids:
+        count = tema_counts[tid]
+        porcentaje = round(count * 100 / total_topic_mentions, 1) if total_topic_mentions > 0 else 0
+        last_7d = sum(
+            (daily.get(("tema", tid, (hoy_ccs - timedelta(days=offset)).isoformat())) or {}).get("menciones", 0)
+            for offset in range(0, 7)
+        )
+        prev_7d = sum(
+            (daily.get(("tema", tid, (hoy_ccs - timedelta(days=offset)).isoformat())) or {}).get("menciones", 0)
+            for offset in range(7, 14)
+        )
+        cambio = round(((last_7d - prev_7d) * 100.0) / prev_7d, 1) if prev_7d > 0 else None
+        tema_updates.append(
+            (
+                tid,
+                {
+                    "menciones": count,
+                    "porcentaje": porcentaje,
+                    "cambio": cambio,
+                },
+            )
+        )
+
+    # Aggregate tema_figuras across all (tema_id, figura_id) pairs so stale seeded rows are also updated.
+    tema_figuras_rows: list[dict[str, Any]] = []
+    for tid in all_tema_ids:
+        tema_total = tema_counts[tid]
+        for fid in all_figura_ids:
+            tf_st = tema_fig_stats.get((tid, fid))
+            n = tf_st["menciones"] if tf_st else 0
+            tf_pct = round(n * 100 / tema_total, 1) if tema_total > 0 else 0
+            fav_pct, neu_pct, desf_pct, neto = _sentiment_percentages(
+                tf_st["fav"] if tf_st else 0,
+                tf_st["neu"] if tf_st else 0,
+                tf_st["desf"] if tf_st else 0,
+            )
+            tema_figuras_rows.append(
+                {
+                    "campana_id": ctx.campana_id,
+                    "tema_id": tid,
+                    "figura_id": fid,
+                    "menciones": n,
+                    "porcentaje": tf_pct,
+                    "favorable": fav_pct,
+                    "neutral": neu_pct,
+                    "desfavorable": desf_pct,
+                    "neto": neto,
+                }
+            )
+
+    temas_updated = 0
     if not dry_run:
         if figura_metricas_rows:
             for i in range(0, len(figura_metricas_rows), 50):
@@ -282,7 +359,18 @@ def recompute_rollups(
                     returning=False,
                 )
         if hasattr(sb, "update"):
-            hoy_ccs = now_utc.astimezone(CARACAS_TZ).date()
+            for tid, patch in tema_updates:
+                sb.update("temas", {"id": f"eq.{tid}"}, patch)
+                temas_updated += 1
+        if tema_figuras_rows:
+            for i in range(0, len(tema_figuras_rows), 50):
+                sb.upsert(
+                    "tema_figuras",
+                    tema_figuras_rows[i : i + 50],
+                    on_conflict="tema_id,figura_id",
+                    returning=False,
+                )
+        if hasattr(sb, "update"):
             ini_ccs = hoy_ccs - timedelta(days=max(0, period_days - 1))
             sb.update(
                 "campanas",
@@ -296,8 +384,12 @@ def recompute_rollups(
         "mentions_aggregated": len(window_mentions),
         "figura_metricas_upserted": 0 if dry_run else len(figura_metricas_rows),
         "series_diarias_upserted": 0 if dry_run else len(series_rows),
+        "temas_updated": 0 if dry_run else temas_updated,
+        "tema_figuras_upserted": 0 if dry_run else len(tema_figuras_rows),
         "figura_metricas_count": len(figura_metricas_rows),
         "series_diarias_count": len(series_rows),
+        "temas_count": len(tema_updates),
+        "tema_figuras_count": len(tema_figuras_rows),
         "dry_run": dry_run,
     }
 
@@ -382,7 +474,10 @@ if __name__ == "__main__":
             {"id": "fig-dr", "nombre": "Delcy Rodríguez"},
             {"id": "fig-idle", "nombre": "Figura Sin Menciones"},
         ],
-        temas=[{"id": "tema-econ", "nombre": "Economía"}],
+        temas=[
+            {"id": "tema-econ", "nombre": "Economía"},
+            {"id": "tema-salud", "nombre": "Salud"},
+        ],
         eventos=[{"id": "ev-mitin", "nombre": "Mitin Caracas"}],
     )
 
@@ -435,6 +530,21 @@ if __name__ == "__main__":
                     "estado": "Procesada",
                 },
                 {
+                    "id": "m-4-prev7d",
+                    "campana_id": "camp-1",
+                    "canal": "X",
+                    "fuente_tipo": "Red social",
+                    "publicada_en": "2026-11-20T15:00:00+00:00",  # previous 7d window
+                    "figura_id": None,
+                    "tema_id": "tema-econ",
+                    "evento_id": None,
+                    "sentimiento": "Neutral",
+                    "sentimiento_manual": None,
+                    "importancia": "bajo",
+                    "alcance": 1000,
+                    "estado": "Procesada",
+                },
+                {
                     "id": "m-old",
                     "campana_id": "camp-1",
                     "canal": "X",
@@ -467,14 +577,23 @@ if __name__ == "__main__":
                     "periodo_fin": "2026-10-31",
                 }
             ],
+            "temas": [
+                {"id": "tema-econ", "campana_id": "camp-1", "nombre": "Economía", "menciones": 52000, "porcentaje": 26, "cambio": 4},
+                {"id": "tema-salud", "campana_id": "camp-1", "nombre": "Salud", "menciones": 22000, "porcentaje": 11, "cambio": 5},
+            ],
+            "tema_figuras": [
+                {"id": "seed-salud-mcm", "campana_id": "camp-1", "tema_id": "tema-salud", "figura_id": "fig-mcm", "menciones": 4400, "porcentaje": 20, "favorable": 38, "neutral": 47, "desfavorable": 15, "neto": 23},
+            ],
             "figura_metricas": [],
             "series_diarias": [],
         }
     )
 
     result = recompute_rollups(mock_sb, ctx_mock, period_days=30, dry_run=False, now=ref_now)  # type: ignore[arg-type]
-    assert result["mentions_aggregated"] == 3
+    assert result["mentions_aggregated"] == 4
     assert result["figura_metricas_upserted"] == 3
+    assert result["temas_updated"] == 2
+    assert result["tema_figuras_upserted"] == 6
 
     fm = {r["figura_id"]: r for r in mock_sb.tables["figura_metricas"]}
     assert fm["fig-mcm"]["menciones"] == 2
@@ -494,6 +613,27 @@ if __name__ == "__main__":
 
     assert fm["fig-idle"]["menciones"] == 0
     assert fm["fig-idle"]["riesgo_nivel"] == "Bajo"
+
+    temas_by_id = {r["id"]: r for r in mock_sb.tables["temas"]}
+    assert temas_by_id["tema-econ"]["menciones"] == 3, temas_by_id["tema-econ"]
+    assert temas_by_id["tema-econ"]["porcentaje"] == 100.0, temas_by_id["tema-econ"]
+    assert temas_by_id["tema-econ"]["cambio"] == 100.0, temas_by_id["tema-econ"]
+    assert temas_by_id["tema-salud"]["menciones"] == 0, temas_by_id["tema-salud"]
+    assert temas_by_id["tema-salud"]["porcentaje"] == 0, temas_by_id["tema-salud"]
+    assert temas_by_id["tema-salud"]["cambio"] is None, temas_by_id["tema-salud"]
+
+    tf_by_key = {(r["tema_id"], r["figura_id"]): r for r in mock_sb.tables["tema_figuras"]}
+    assert tf_by_key[("tema-econ", "fig-mcm")]["menciones"] == 1
+    assert tf_by_key[("tema-econ", "fig-mcm")]["porcentaje"] == 33.3
+    assert tf_by_key[("tema-econ", "fig-mcm")]["favorable"] == 100
+    assert tf_by_key[("tema-econ", "fig-mcm")]["neto"] == 100
+    assert tf_by_key[("tema-econ", "fig-dr")]["menciones"] == 2
+    assert tf_by_key[("tema-econ", "fig-dr")]["porcentaje"] == 66.7
+    assert tf_by_key[("tema-econ", "fig-dr")]["desfavorable"] == 100
+    assert tf_by_key[("tema-econ", "fig-dr")]["neto"] == -100
+    assert tf_by_key[("tema-salud", "fig-mcm")]["menciones"] == 0
+    assert tf_by_key[("tema-salud", "fig-mcm")]["porcentaje"] == 0
+    assert tf_by_key[("tema-salud", "fig-mcm")]["favorable"] == 0
 
     entidades = {r["entidad"] for r in mock_sb.tables["series_diarias"]}
     assert entidades == {"campana", "figura", "tema", "evento"}
