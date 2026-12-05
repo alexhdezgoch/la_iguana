@@ -24,7 +24,7 @@ YOUTUBE_ACTOR = "streamers~youtube-scraper"
 DEFAULT_RUN_CAP_USD = 0.80
 DEFAULT_WAIT_SECONDS = 420
 PUBLIC_SUBSCRIBER_THRESHOLD = 5000
-UNLIMITED_MAX_RESULTS = 500
+UNLIMITED_MAX_RESULTS = 50
 ESTIMATED_USD_PER_RESULT = 0.005
 
 
@@ -268,7 +268,15 @@ def collect_youtube(
 ) -> list[MentionRecord]:
     """Collect YouTube mentions via Apify streamers~youtube-scraper."""
     handles = ctx.handles_for_platform("youtube")
-    keywords = ctx.active_keywords()
+    # Prefer the main figure names (one query per figure) so Apify finishes cleanly inside timeout.
+    fig_names: list[str] = []
+    seen_fig: set[str] = set()
+    for f in ctx.figuras:
+        n = (f.get("nombre") or "").strip()
+        if n and n.lower() not in seen_fig:
+            seen_fig.add(n.lower())
+            fig_names.append(n)
+    keywords = fig_names or ctx.active_keywords()
     if not handles and not keywords:
         return []
     if cfg.dry_run:

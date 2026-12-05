@@ -276,7 +276,8 @@ def _run_selftest() -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="La Iguana live ingestion and backend workers.")
     parser.add_argument("--selftest", action="store_true", help="Run offline wiring verification.")
-    parser.add_argument("--campaign", help="Target campana_id in Supabase.")
+    parser.add_argument("--campaign", help="Target campana_id in Supabase, or 'all' for all non-demo campaigns.")
+    parser.add_argument("--all-active", action="store_true", help="Run for every live campaign where es_demo = false.")
     parser.add_argument("--platforms", default="all", help="Comma-separated list or 'all'.")
     parser.add_argument("--hours", type=int, default=24, help="Lookback window in hours (default 24).")
     parser.add_argument("--since", help="Explicit ISO-8601 start timestamp (overrides --hours).")
@@ -296,8 +297,9 @@ def main(argv: list[str] | None = None) -> int:
         _run_selftest()
         return 0
 
-    if not args.campaign:
-        parser.error("--campaign is required unless --selftest is set.")
+    run_all = args.all_active or (args.campaign and args.campaign.strip().lower() == "all")
+    if not args.campaign and not run_all:
+        parser.error("--campaign or --all-active is required unless --selftest is set.")
 
     until = _parse_iso(args.until) if args.until else datetime.now(timezone.utc)
     since = _parse_iso(args.since) if args.since else (until - timedelta(hours=args.hours))
@@ -306,6 +308,35 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     sb = SupabaseClient()
+    if run_all:
+        camp_rows = sb.select("campanas", {"es_demo": "eq.false"}, select="id")
+        campaign_ids = [r["id"] for r in camp_rows if r.get("id")]
+        results = []
+        for cid in campaign_ids:
+            try:
+                results.append(
+                    run_pipeline(
+                        sb=sb,
+                        campana_id=cid,
+                        platforms=platforms,
+                        since=since,
+                        until=until,
+                        max_spend=args.max_spend,
+                        max_items=args.max_items,
+                        dry_run=args.dry_run,
+                        use_llm=args.use_llm,
+                        send_email=args.send_email,
+                        skip_collect=args.skip_collect,
+                        skip_post=args.skip_post,
+                        trigger=args.trigger,
+                        incremental=not args.no_incremental,
+                    )
+                )
+            except Exception as exc:
+                results.append({"campana_id": cid, "error": str(exc)})
+        print(json.dumps({"campaigns": campaign_ids, "results": results}, indent=2, ensure_ascii=False))
+        return 0
+
     result = run_pipeline(
         sb=sb,
         campana_id=args.campaign,

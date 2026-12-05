@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       campaign:
-        description: "Campaign ID in Supabase"
+        description: "Campaign ID in Supabase, or 'all' for all live campaigns"
         required: true
-        default: "presidenciales"
+        default: "all"
       platforms:
         description: "Comma-separated platforms or 'all'"
         required: true
@@ -36,7 +36,7 @@ on:
         default: true
 
 concurrency:
-  group: la-iguana-ingest-${{ github.event.inputs.campaign || 'presidenciales' }}
+  group: la-iguana-ingest-${{ github.event.inputs.campaign || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -66,7 +66,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
         run: |
-          CAMPAIGN="${{ github.event.inputs.campaign || 'presidenciales' }}"
+          CAMPAIGN="${{ github.event.inputs.campaign || 'all' }}"
           PLATFORMS="${{ github.event.inputs.platforms || 'news,x,instagram,tiktok,youtube,facebook' }}"
           HOURS="${{ github.event.inputs.hours || '24' }}"
           MAX_SPEND="${{ github.event.inputs.max_spend || '5.0' }}"
