@@ -1,6 +1,8 @@
 // Constructor de reglas en cuatro pasos (disparador, umbral, alcance, entrega). Crea o edita una fila de `reglas_alerta`.
 // El catálogo de disparadores es texto fijo de la interfaz (ver docs/semilla.md). Las reglas todavía no vigilan: se guardan y quedan listas.
 import { useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
+import { TextInput } from '@astryxdesign/core/TextInput';
 import { db } from '../../lib/db';
 import { num } from '../../lib/formato';
 import type { Campana, FiguraCampana, Json, Persona, ReglaAlerta, Tema } from '../../lib/tipos';
@@ -117,11 +119,12 @@ export function Constructor({ regla, campana, temas, figuras, personas, yo, orde
   );
 
   return (
-    <section className="card fade al-sel" aria-label={regla ? 'Editar regla' : 'Nueva regla'}>
-      <div className="ch">
-        <h2 style={{ fontSize: 17, lineHeight: '24px' }}>{regla ? `Editar regla: ${regla.nombre}` : 'Nueva regla de alerta'}</h2>
-        <button type="button" className="btn bg" onClick={() => alTerminar(null)}>Cancelar</button>
+    <section className="al-ctor" aria-label={regla ? 'Editar regla' : 'Nueva regla'}>
+      <div className="al-ctor-head">
+        <h2 className="al-ctor-title">{regla ? `Editar regla: ${regla.nombre}` : 'Nueva regla de alerta'}</h2>
+        <Button variant="ghost" size="sm" label="Cancelar" onClick={() => alTerminar(null)} />
       </div>
+
       <div className="stp" role="list" aria-label="Pasos">
         {PASOS.map((l, k) => (
           <button key={l} type="button" role="listitem" className={'st' + (k === b.paso ? ' cur' : k < b.paso ? ' ok' : '')} aria-current={k === b.paso ? 'step' : undefined} onClick={() => set({ paso: k })}>
@@ -156,8 +159,8 @@ export function Constructor({ regla, campana, temas, figuras, personas, yo, orde
           </div>
           <div className="fg"><span className="kl">Ventana de tiempo</span>{tg(ventanas, b.w, (w) => set({ w }))}</div>
           <div className="fg"><span className="kl">Severidad de la alerta</span>{tg(b.sev === 'Según tamaño' ? [...SEVERIDADES, 'Según tamaño'] : SEVERIDADES, b.sev, (sev) => set({ sev }))}</div>
-          <div className="well" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <span className="b">{frase}</span>
+          <div className="det-notice" role="status">
+            <span className="b">{frase}</span>{' '}
             <span className="mu">Sin datos de ingesta todavía, no se puede estimar cuántas alertas daría este umbral.</span>
           </div>
         </>
@@ -176,10 +179,14 @@ export function Constructor({ regla, campana, temas, figuras, personas, yo, orde
 
       {b.paso === 3 ? (
         <>
-          <label className="campo" style={{ maxWidth: 460 }}>
-            <span>Nombre de la regla</span>
-            <input className="entrada" value={b.nombreTocado ? b.nombre : nombreAuto} onChange={(e) => set({ nombre: e.target.value, nombreTocado: true })} />
-          </label>
+          <div style={{ maxWidth: 460 }}>
+            <TextInput
+              label="Nombre de la regla"
+              size="sm"
+              value={b.nombreTocado ? b.nombre : nombreAuto}
+              onChange={(val) => set({ nombre: val, nombreTocado: true })}
+            />
+          </div>
           <div className="fg"><span className="kl">Canales</span>{tg(CANALES, b.canales, (c) => set({ canales: alternar(b.canales, c) }))}</div>
           <div className="fg"><span className="kl">Destinatarios</span>
             {personas.length ? tg(personas.map((p) => p.id), b.para, (id) => set({ para: alternar(b.para, id) }), (id) => {
@@ -193,17 +200,25 @@ export function Constructor({ regla, campana, temas, figuras, personas, yo, orde
               <span className="sm">{b.quieto ? 'De 23:00 a 6:00 no se enviarían avisos. Las alertas altas ignoran el horario silencioso.' : 'Sin horario silencioso: avisaría a cualquier hora.'}</span>
             </div>
           </div>
-          <div className="well sm"><span className="b">Resumen:</span> {resumen}</div>
+          <div className="det-notice"><span className="b">Resumen:</span> {resumen}</div>
           <p className="mu">El envío de avisos por Email, WhatsApp, Telegram y Slack todavía no está conectado: la regla guarda los canales y destinatarios para cuando lo esté. Por esos canales solo viajarán el título, la severidad y un enlace que pide iniciar sesión.</p>
         </>
       ) : null}
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-        {b.paso > 0 ? <button type="button" className="btn bg" onClick={() => set({ paso: b.paso - 1 })}>Atrás</button> : null}
-        {b.paso < 3
-          ? <button type="button" className="btn bp" onClick={() => set({ paso: b.paso + 1 })}>Continuar</button>
-          : <button type="button" className="btn bp" disabled={guardando} onClick={guardar}>{regla ? 'Guardar cambios' : 'Crear regla'}</button>}
-        {regla && b.paso < 3 ? <button type="button" className="btn bg" disabled={guardando} onClick={guardar}>Guardar cambios</button> : null}
+      <div className="al-ctor-foot">
+        {b.paso > 0 ? <Button variant="secondary" size="sm" label="Atrás" onClick={() => set({ paso: b.paso - 1 })} /> : null}
+        {b.paso < 3 ? (
+          <span className="wana-primary-btn">
+            <Button variant="primary" size="sm" label="Continuar" onClick={() => set({ paso: b.paso + 1 })} />
+          </span>
+        ) : (
+          <span className="wana-primary-btn">
+            <Button variant="primary" size="sm" label={regla ? 'Guardar cambios' : 'Crear regla'} isLoading={guardando} onClick={() => void guardar()} />
+          </span>
+        )}
+        {regla && b.paso < 3 ? (
+          <Button variant="secondary" size="sm" label="Guardar cambios" isLoading={guardando} onClick={() => void guardar()} />
+        ) : null}
         <span className="mu">{frase}</span>
       </div>
     </section>

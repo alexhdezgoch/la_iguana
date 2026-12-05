@@ -1,22 +1,36 @@
-// Resumen de una campaña. Pantalla de referencia: las demás siguen este patrón.
-//   1. usePagina(título)  2. hooks de datos filtrados por campana_id  3. <Carga> mientras llegan
-//   4. todo texto y cifra sale de los datos; lo que no existe muestra un estado vacío, nunca un valor inventado.
-import { Link } from 'react-router-dom';
+// Resumen de una campaña: tablero ejecutivo a pantalla completa (Stripe + Apple + Paper + Astryx).
+import { useMemo } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { StatusDot, type StatusDotVariant } from '@astryxdesign/core/StatusDot';
+import './Resumen.css';
 import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
-import { Carga, Vacio } from '../shell/Estados';
+import { Carga } from '../shell/Estados';
+import { Icono } from '../shell/Iconos';
+import { useAcciones } from '../shell/Acciones';
 import { useTabla } from '../lib/hooks';
-import { REL, SEVERIDAD, diasEntre, fecha, neto, num, pct, rango } from '../lib/formato';
+import { REL, diasEntre, fecha, neto, num, pct, rango } from '../lib/formato';
 import { ALERTAS_ABIERTAS, type Alerta, type Evento, type FiguraCampana, type Narrativa, type SerieDiaria, type Tema } from '../lib/tipos';
 import { narrativasDe } from './figura/comun';
 
-const DIRECCION: Record<string, { texto: string; cls: string }> = {
-  Favorable: { texto: 'A favor', cls: 'chip fav' },
-  Desfavorable: { texto: 'En contra', cls: 'chip unf' },
-  Posicionamiento: { texto: 'Posicionamiento', cls: 'chip watch' },
-  'Sin dirección': { texto: 'Sin dirección', cls: 'chip watch' },
+const DIRECCION: Record<string, { texto: string; dot: StatusDotVariant }> = {
+  Favorable: { texto: 'A favor', dot: 'success' },
+  Desfavorable: { texto: 'En contra', dot: 'error' },
+  Posicionamiento: { texto: 'Posicionamiento', dot: 'neutral' },
+  'Sin dirección': { texto: 'Sin dirección', dot: 'neutral' },
 };
 
-/** Línea de menciones por día, en el estilo de la demo. */
+const SEV_ORDEN: Record<string, number> = { Alta: 0, Media: 1, Baja: 2 };
+
+function riesgoDot(nivel: string | null | undefined): StatusDotVariant {
+  if (nivel === 'Alto') return 'error';
+  if (nivel === 'Medio') return 'warning';
+  return 'success';
+}
+
+/** Línea de menciones por día. */
 function Tendencia({ serie }: { serie: number[] }) {
   if (serie.length < 2) return null;
   const max = Math.max(...serie), min = Math.min(...serie);
@@ -24,7 +38,13 @@ function Tendencia({ serie }: { serie: number[] }) {
   const pts = serie.map((v, i) => `${((i / (serie.length - 1)) * 220).toFixed(1)} ${y(v).toFixed(1)}`);
   const linea = 'M' + pts.join(' L');
   return (
-    <svg viewBox="0 0 220 56" height="56" preserveAspectRatio="none" role="img" aria-label={`Menciones por día en los últimos ${serie.length} días`} style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 340 }}>
+    <svg
+      className="r-spark"
+      viewBox="0 0 220 56"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={`Menciones por día en los últimos ${serie.length} días`}
+    >
       <path d={`${linea} L220 56 L0 56 Z`} fill="#E7F0E8" />
       <path d={linea} fill="none" stroke="#285A32" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
@@ -33,11 +53,13 @@ function Tendencia({ serie }: { serie: number[] }) {
 
 export default function Resumen() {
   usePagina('Resumen');
+  const navigate = useNavigate();
   const campana = useCampana();
   const cid = campana.id;
   const hoy = hoyDe(campana);
   const base = `/c/${cid}`;
   const { puedeEditar } = useRol();
+  const { abrirDescarga } = useAcciones();
 
   const figuras = useTabla<FiguraCampana>('v_figuras_campana', { eq: { campana_id: cid }, orden: [['participacion', 'desc'], ['orden', 'asc']] });
   const alertas = useTabla<Alerta>('alertas', { eq: { campana_id: cid, estado: ALERTAS_ABIERTAS }, orden: 'orden' });
@@ -70,177 +92,444 @@ export default function Resumen() {
   const faltan = campana.jornada ? diasEntre(hoy, campana.jornada) : null;
   const enCampana = campana.fase === 'Campaña' && dia != null && dias != null && dia >= 1 && dia <= dias;
 
+  const alertasOrdenadas = useMemo(
+    () => [...alertas.datos].sort((a, b) => (SEV_ORDEN[a.severidad] ?? 3) - (SEV_ORDEN[b.severidad] ?? 3) || (a.orden ?? 0) - (b.orden ?? 0)),
+    [alertas.datos],
+  );
+
   return (
     <Carga estados={[figuras, alertas, temas]}>
-      <main className="page">
-        <div className="ph">
-          <div>
-            <h1>Resumen</h1>
-            <p className="mu">{fecha(hoy, 'completo')}{campana.periodo_inicio ? ` · ${rango(campana.periodo_inicio, campana.periodo_fin)}` : ''}</p>
-          </div>
-        </div>
-
-        <section className="card" aria-label="Fase electoral" style={{ gap: 12 }}>
-          <div className="ch">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span className={enCampana ? 'chip live' : 'chip ring'}>{campana.fase}</span>
-              {enCampana ? <span className="b">Día {dia} de {dias}</span> : null}
-            </div>
-            <span className="mu">
-              {faltan != null && faltan >= 0
-                ? `Faltan ${faltan} días para la jornada electoral del ${fecha(campana.jornada, 'dia')}`
-                : 'Sin fecha oficial de jornada electoral'}
-              {campana.veda_inicio ? ` · veda del ${rango(campana.veda_inicio, campana.veda_fin).replace(' a ', ' al ')}` : ''}
+      <main className="page pg-resumen">
+        {/* Slim 48px top command bar */}
+        <header className="r-bar">
+          <div className="r-bar-left">
+            <h1 className="r-h1">Resumen</h1>
+            <span className="r-meta">
+              {fecha(hoy, 'completo')}
+              {campana.periodo_inicio ? ` · ${rango(campana.periodo_inicio, campana.periodo_fin)}` : ''}
+            </span>
+            <span className="r-sep" aria-hidden="true">·</span>
+            <span className="r-phase" aria-label="Fase electoral">
+              <StatusDot variant={enCampana ? 'success' : 'neutral'} label={campana.fase} />
+              <strong>{campana.fase}</strong>
+              {enCampana ? <span>Día {dia} de {dias}</span> : null}
+              <span className="r-sep" aria-hidden="true">·</span>
+              <span>
+                {faltan != null && faltan >= 0
+                  ? `Faltan ${faltan} días para la jornada (${fecha(campana.jornada, 'corto')})`
+                  : 'Sin fecha oficial de jornada'}
+                {campana.veda_inicio ? ` · veda ${rango(campana.veda_inicio, campana.veda_fin).replace(' a ', ' al ')}` : ''}
+              </span>
             </span>
           </div>
-          {enCampana ? <div className="bar" style={{ flex: 'none', height: 6 }}><i style={{ width: `${((dia! / dias!) * 100).toFixed(1)}%`, background: '#285A32' }} /></div> : null}
-        </section>
 
+          <div className="r-bar-right">
+            <Button
+              variant="secondary"
+              size="sm"
+              label="Menciones"
+              icon={<Icono n="menciones" t={14} />}
+              onClick={() => navigate(`${base}/menciones`)}
+            />
+            <span className="wana-primary-btn">
+              <Button
+                variant="primary"
+                size="sm"
+                label="Descargar reporte"
+                icon={<Icono n="reportes" t={14} />}
+                onClick={() => abrirDescarga()}
+              />
+            </span>
+          </div>
+        </header>
+
+        {enCampana ? (
+          <div className="r-progress-track" aria-hidden="true">
+            <div className="r-progress-fill" style={{ width: `${((dia! / dias!) * 100).toFixed(1)}%` }} />
+          </div>
+        ) : null}
+
+        {/* Flat 1px-bordered 4-segment horizontal telemetry strip */}
         {propia ? (
-          <section className="kpis" aria-label={`Cifras de ${propia.nombre}`}>
-            <div className="kpi lead">
-              <div className="ch"><span className="kl">Menciones de {propia.nombre}</span><span className="chip own">Propia</span></div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px 20px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span className="kv">{propia.periodo != null ? num(propia.menciones) : 'Sin datos'}</span>
-                  <span className="mu">
+          <section className="r-telemetry" aria-label={`Cifras de ${propia.nombre}`}>
+            <div className="r-seg">
+              <div className="r-seg-head">
+                <span className="r-seg-label">Menciones · {propia.nombre}</span>
+                <span className="r-seg-tag">Propia</span>
+              </div>
+              <div className="r-seg-main">
+                <div>
+                  <div className="r-seg-val">{propia.periodo != null ? num(propia.menciones) : 'Sin datos'}</div>
+                  <div className="r-seg-sub">
                     {propia.periodo != null
-                      ? `de ${num(total)} entre ${conMetricas === 1 ? 'la figura monitoreada' : `las ${conMetricas} figuras monitoreadas`}`
+                      ? `de ${num(total)} entre ${conMetricas === 1 ? '1 figura monitoreada' : `${conMetricas} figuras monitoreadas`}`
                       : 'Las cifras aparecen con las primeras menciones'}
-                  </span>
+                  </div>
                 </div>
                 <Tendencia serie={serie.datos.map((s) => s.menciones)} />
               </div>
             </div>
-            <div className="kpi">
-              <span className="kl">Participación</span>
-              <span className="kv">{pct(propia.participacion)}</span>
-              <span className="mu">
+
+            <div className="r-seg">
+              <div className="r-seg-head">
+                <span className="r-seg-label">Participación</span>
+              </div>
+              <div className="r-seg-val">{pct(propia.participacion)}</div>
+              <div className="r-seg-sub">
                 {conCorte
                   ? <>{lugar === 1 ? 'Primer lugar.' : lugar ? `Lugar ${lugar}.` : ''}{rival ? ` ${rival.nombre} tiene ${pct(rival.participacion)}` : ''}</>
                   : 'Todavía sin menciones medidas'}
-              </span>
-            </div>
-            <div className="kpi">
-              <span className="kl">Sentimiento neto</span>
-              <span className={'kv' + (propia.neto == null ? '' : propia.neto >= 0 ? ' tf' : ' tu')}>{neto(propia.neto)}</span>
-              <span className="mu">{propia.favorable != null ? `${propia.favorable}% favorable menos ${propia.desfavorable}% desfavorable` : 'Sin desglose todavía'}</span>
-            </div>
-            <div className="kpi">
-              <span className="kl">Índice de riesgo</span>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                <span className="kv">{propia.riesgo ?? 'Sin datos'}</span>
-                {propia.riesgo_nivel ? <span className={'chip ' + (propia.riesgo_nivel === 'Alto' ? 'unf' : propia.riesgo_nivel === 'Medio' ? 'warn' : 'watch')}>{propia.riesgo_nivel}</span> : null}
               </div>
-              <span className="mu">Escala de 0 a 100</span>
+            </div>
+
+            <div className="r-seg">
+              <div className="r-seg-head">
+                <span className="r-seg-label">Sentimiento neto</span>
+              </div>
+              <div className={'r-seg-val' + (propia.neto == null ? '' : propia.neto >= 0 ? ' tf' : ' tu')}>
+                {neto(propia.neto)}
+              </div>
+              <div className="r-seg-sub">
+                {propia.favorable != null
+                  ? `${propia.favorable}% fav · ${propia.desfavorable}% desf`
+                  : 'Sin desglose todavía'}
+              </div>
+            </div>
+
+            <div className="r-seg">
+              <div className="r-seg-head">
+                <span className="r-seg-label">Índice de riesgo</span>
+              </div>
+              <div className="r-seg-val-wrap">
+                <span className="r-seg-val">{propia.riesgo ?? 'Sin datos'}</span>
+                {propia.riesgo_nivel ? (
+                  <span className="r-risk-status">
+                    <StatusDot
+                      variant={riesgoDot(propia.riesgo_nivel)}
+                      label={`Riesgo ${propia.riesgo_nivel}`}
+                      isPulsing={propia.riesgo_nivel === 'Alto'}
+                    />
+                    {propia.riesgo_nivel}
+                  </span>
+                ) : null}
+              </div>
+              <div className="r-seg-sub">Escala de 0 a 100</div>
             </div>
           </section>
         ) : (
-          <Vacio titulo="Esta campaña todavía no tiene figura propia">
-            {puedeEditar
-              ? <><Link to={`${base}/figuras/nueva`}>Agregar una figura</Link> con relación Propia para ver sus cifras aquí.</>
-              : 'Cuando el equipo defina la figura propia, sus cifras aparecerán aquí.'}
-          </Vacio>
+          <div className="r-empty-full">
+            <EmptyState
+              isCompact
+              title="Esta campaña todavía no tiene figura propia"
+              description={
+                puedeEditar
+                  ? 'Agrega una figura con relación Propia para ver sus cifras, participación y riesgo aquí.'
+                  : 'Cuando el equipo defina la figura propia, sus cifras aparecerán aquí.'
+              }
+              actions={
+                puedeEditar ? (
+                  <span className="wana-primary-btn">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      label="Agregar figura"
+                      icon={<Icono n="mas" g={2} />}
+                      onClick={() => navigate(`${base}/figuras/nueva`)}
+                    />
+                  </span>
+                ) : undefined
+              }
+            />
+          </div>
         )}
 
-        <div className="row">
-          <section className="card c3">
-            <div className="ch">
-              <h2>Participación en la conversación</h2>
-              <Link className="lk" to={`${base}/figuras`}>Ver figuras</Link>
-            </div>
-            {figuras.datos.length ? (
-              <div className="bars">
-                {figuras.datos.map((f) => (
-                  <div className="br" key={f.id}>
-                    <div style={{ flex: '0 0 176px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-                      <Link className="tl sm" to={`${base}/figuras/${f.figura_id}`}>{f.nombre}</Link>
-                      <span className="mu">{f.relacion}{f.neto != null ? ` · neto ${neto(f.neto)}` : ''}</span>
-                    </div>
-                    <div className="bar"><i style={{ width: `${(((f.participacion ?? 0) / maxPart) * 100).toFixed(1)}%`, background: REL[f.relacion].color }} /></div>
-                    <div className={f.participacion != null ? 'sm b r' : 'sm mu r'} style={{ flex: '0 0 48px' }} title={f.participacion != null ? undefined : 'Sin datos todavía'}>{f.participacion != null ? pct(f.participacion) : '–'}</div>
-                  </div>
-                ))}
-              </div>
-            ) : <p className="mu">Sin figuras en seguimiento.</p>}
-            <div className="well" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px', fontSize: 13, lineHeight: '18px', color: '#454E48' }}>
-              {(Object.keys(REL) as Array<keyof typeof REL>).map((r) => (
-                <span key={r} style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span className="d" style={{ background: REL[r].color }} />{r}</span>
-              ))}
-            </div>
-          </section>
-
-          <div className="col c2">
-            <section className="card">
-              <div className="ch"><h2>Alertas abiertas · {alertas.datos.length}</h2><Link className="lk" to={`${base}/alertas`}>Ver alertas</Link></div>
-              {alertas.datos.length ? (
-                <div className="list">
-                  {alertas.datos.map((a) => (
-                    <div className="li" key={a.id} style={{ alignItems: 'flex-start' }}>
-                      <span className={SEVERIDAD[a.severidad]} style={{ flex: '0 0 54px', justifyContent: 'center' }}>{a.severidad}</span>
-                      <Link className="sm tl" style={{ fontWeight: 400 }} to={`${base}/alertas?alerta=${encodeURIComponent(a.id)}`}>{a.texto}</Link>
-                    </div>
-                  ))}
+        {/* Flat 1px-bordered 2-column executive grid (60% / 40%) */}
+        <div className="r-grid">
+          {/* Left column (60%, #fff) */}
+          <div className="r-col-main">
+            <section className="r-sec" aria-label="Participación en la conversación">
+              <div className="r-sec-head">
+                <div className="r-sec-title">
+                  <h2>Participación en la conversación</h2>
+                  <span className="r-count">{figuras.datos.length}</span>
                 </div>
-              ) : <p className="mu">Nada que atender por ahora.</p>}
-            </section>
-            <section className="card" style={{ gap: 6 }}>
-              {proximo ? (
+                <Link className="r-link" to={`${base}/figuras`}>Ver figuras →</Link>
+              </div>
+
+              {figuras.datos.length ? (
                 <>
-                  <span className="kl">Próximo evento{enDias != null ? (enDias === 0 ? ' · hoy' : ` · en ${enDias} ${enDias === 1 ? 'día' : 'días'}`) : ''}</span>
-                  <h2>{proximo.nombre}</h2>
-                  <span className="sm">{fecha(proximo.fecha_inicio, 'dia').replace(/^./, (c) => c.toUpperCase())}{proximo.sede ? ` · ${[proximo.sede, proximo.ciudad].filter(Boolean).join(', ')}` : ''}</span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 6 }}>
-                    <span className={proximo.estado === 'Programado' ? 'chip ring' : 'chip watch'}>{proximo.estado}</span>
-                    <span className="mu">{proximo.tipo} · {proximo.origen.toLowerCase()}</span>
-                    <Link className="lk sp" to={`${base}/eventos`}>Ver eventos</Link>
+                  <div className="r-rows">
+                    {figuras.datos.map((f) => (
+                      <div className="r-fig-row" key={f.id}>
+                        <div className="r-fig-id">
+                          <Link className="r-fig-name" to={`${base}/figuras/${f.figura_id}`}>{f.nombre}</Link>
+                          <span className="r-fig-sub">
+                            {f.relacion}{f.neto != null ? ` · neto ${neto(f.neto)}` : ''}
+                          </span>
+                        </div>
+                        <div className="r-bar-track">
+                          <span
+                            className="r-bar-fill"
+                            style={{
+                              width: `${(((f.participacion ?? 0) / maxPart) * 100).toFixed(1)}%`,
+                              background: REL[f.relacion].color,
+                            }}
+                          />
+                        </div>
+                        <div
+                          className={f.participacion != null ? 'r-num' : 'r-num mu'}
+                          title={f.participacion != null ? undefined : 'Sin datos todavía'}
+                        >
+                          {f.participacion != null ? pct(f.participacion) : '–'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="r-legend">
+                    {(Object.keys(REL) as Array<keyof typeof REL>).map((r) => (
+                      <span key={r} className="r-legend-item">
+                        <span className="r-legend-dot" style={{ background: REL[r].color }} />
+                        {r}
+                      </span>
+                    ))}
                   </div>
                 </>
               ) : (
-                <>
-                  <span className="kl">Próximo evento</span>
-                  <h2>{borrador ? 'Sin eventos programados' : 'Sin eventos por venir'}</h2>
-                  {borrador ? <span className="sm">Hay un borrador por completar: <Link className="tl" to={`${base}/eventos/${borrador.id}`}>{borrador.nombre}</Link></span> : null}
-                  <div style={{ paddingTop: 6 }}>{puedeEditar ? <Link className="lk" to={`${base}/eventos/nuevo`}>Crear evento</Link> : <Link className="lk" to={`${base}/eventos`}>Ver eventos</Link>}</div>
-                </>
+                <div className="r-empty-inline">
+                  <EmptyState
+                    isCompact
+                    title="Sin figuras en seguimiento"
+                    description="Cuando haya figuras registradas en la campaña, verás aquí su participación."
+                    actions={
+                      puedeEditar ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label="Agregar figura"
+                          onClick={() => navigate(`${base}/figuras/nueva`)}
+                        />
+                      ) : undefined
+                    }
+                  />
+                </div>
+              )}
+            </section>
+
+            <section className="r-sec" aria-label="Temas y narrativas en movimiento">
+              <div className="r-sec-head">
+                <div className="r-sec-title">
+                  <h2>Temas y narrativas en movimiento</h2>
+                </div>
+                <div className="r-sec-links">
+                  <Link className="r-link" to={`${base}/temas`}>Ver temas →</Link>
+                  <Link className="r-link" to={`${base}/menciones`}>Explorar menciones →</Link>
+                </div>
+              </div>
+
+              <div className="r-subhead">Temas del periodo</div>
+              {temas.datos.length ? (
+                <div className="r-rows">
+                  {temas.datos.map((t) => (
+                    <Link
+                      className="r-tema-row"
+                      key={t.id}
+                      to={`${base}/menciones?tema=${encodeURIComponent(t.id)}`}
+                    >
+                      <span className="r-tema-name">{t.nombre}</span>
+                      <div className="r-bar-track">
+                        <span
+                          className="r-bar-fill"
+                          style={{
+                            width: `${(((t.porcentaje ?? 0) / maxTema) * 100).toFixed(1)}%`,
+                            background: '#285A32',
+                          }}
+                        />
+                      </div>
+                      <span className="r-tema-val">
+                        <strong>{pct(t.porcentaje, 0)}</strong> · {num(t.menciones)}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <div className="r-empty-inline">
+                  <EmptyState
+                    isCompact
+                    title="Sin temas clasificados"
+                    description="Los temas aparecen cuando hay menciones clasificadas."
+                  />
+                </div>
+              )}
+
+              <div className="r-subhead">
+                {propia ? `Narrativas sobre ${propia.nombre}` : 'Narrativas'}
+              </div>
+              {sobrePropia.length ? (
+                <div className="r-rows">
+                  {sobrePropia.map((n) => {
+                    const d = DIRECCION[n.direccion] ?? DIRECCION['Sin dirección'];
+                    return (
+                      <Link
+                        className="r-narr-row"
+                        key={n.id}
+                        to={`${base}/menciones?narrativa=${encodeURIComponent(n.id)}`}
+                      >
+                        <div className="r-narr-info">
+                          <span className="r-narr-name">{n.nombre}</span>
+                          <span className="r-narr-trend">{n.tendencia}</span>
+                        </div>
+                        <div className="r-narr-right">
+                          <span className="r-num">{num(n.menciones)}</span>
+                          <span className="r-narr-dir">
+                            <StatusDot variant={d.dot} label={d.texto} />
+                            {d.texto}
+                          </span>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="r-empty-inline">
+                  <EmptyState
+                    isCompact
+                    title="Sin narrativas detectadas"
+                    description="Todavía no hay narrativas asociadas a la figura propia."
+                  />
+                </div>
               )}
             </section>
           </div>
-        </div>
 
-        <div className="row">
-          <section className="card c1">
-            <div className="ch"><h2>Temas del periodo</h2><Link className="lk" to={`${base}/temas`}>Ver temas y narrativas</Link></div>
-            {temas.datos.length ? (
-              <div className="bars">
-                {temas.datos.map((t) => (
-                  <div className="br" key={t.id}>
-                    <div className="sm" style={{ flex: '0 0 132px' }}>{t.nombre}</div>
-                    <div className="bar"><i style={{ width: `${(((t.porcentaje ?? 0) / maxTema) * 100).toFixed(1)}%` }} /></div>
-                    <div className="sm r" style={{ flex: '0 0 96px' }}><span className="b">{pct(t.porcentaje, 0)}</span> · {num(t.menciones)}</div>
+          {/* Right column (40%, #FAFBF9 warm paper surface) */}
+          <aside className="r-col-side" aria-label="Riesgos y próximos pasos">
+            <section className="r-sec">
+              <div className="r-sec-head">
+                <div className="r-sec-title">
+                  <h2>Riesgos y próximos pasos</h2>
+                  <span className="r-count">{alertasOrdenadas.length} abiertas</span>
+                </div>
+                <Link className="r-link" to={`${base}/alertas`}>Ver alertas →</Link>
+              </div>
+
+              {alertasOrdenadas.length ? (
+                <>
+                  <div className="r-rows">
+                    {[...alertasOrdenadas]
+                      .sort((a, b) => {
+                        const sev = (s: string) => (s === 'Alta' ? 0 : s === 'Media' ? 1 : 2);
+                        const dSev = sev(a.severidad) - sev(b.severidad);
+                        if (dSev !== 0) return dSev;
+                        const isVol = (t: string | null) => (t === 'Volumen' ? 1 : 0);
+                        return isVol(a.tipo) - isVol(b.tipo);
+                      })
+                      .slice(0, 5)
+                      .map((a) => (
+                        <div className="r-alert-row" key={a.id}>
+                          <div className="r-alert-top">
+                            {a.severidad === 'Alta' ? (
+                              <Badge variant="error" label="Alta" />
+                            ) : (
+                              <span className="r-alert-sev">
+                                <StatusDot
+                                  variant={a.severidad === 'Media' ? 'warning' : 'neutral'}
+                                  label={a.severidad}
+                                />
+                                {a.severidad}
+                              </span>
+                            )}
+                            <Link
+                              className="r-link"
+                              to={`${base}/alertas?alerta=${encodeURIComponent(a.id)}`}
+                            >
+                              Revisar alerta →
+                            </Link>
+                          </div>
+                          <p className="r-alert-text">{a.texto}</p>
+                        </div>
+                      ))}
                   </div>
-                ))}
-              </div>
-            ) : <p className="mu">Los temas aparecen cuando hay menciones clasificadas.</p>}
-          </section>
-
-          <section className="card c1">
-            <h2>{propia ? `Narrativas sobre ${propia.nombre}` : 'Narrativas'}</h2>
-            {sobrePropia.length ? (
-              <div className="list">
-                {sobrePropia.map((n) => {
-                  const d = DIRECCION[n.direccion] ?? DIRECCION['Sin dirección'];
-                  return (
-                    <div className="li" key={n.id}>
-                      <div className="gr"><span className="b">{n.nombre}</span><span className="mu">{n.tendencia}</span></div>
-                      <span className="b">{num(n.menciones)}</span>
-                      <span className={d.cls} style={{ flex: '0 0 84px', justifyContent: 'center' }}>{d.texto}</span>
+                  {alertasOrdenadas.length > 5 ? (
+                    <div style={{ padding: '10px 20px', borderTop: '1px solid var(--div)' }}>
+                      <Link className="r-link" to={`${base}/alertas`}>
+                        Ver las {alertasOrdenadas.length} alertas abiertas →
+                      </Link>
                     </div>
-                  );
-                })}
+                  ) : null}
+                </>
+              ) : (
+                <div className="r-empty-inline">
+                  <EmptyState
+                    isCompact
+                    title="Sin alertas abiertas"
+                    description="Nada que atender por ahora."
+                  />
+                </div>
+              )}
+            </section>
+
+            <section className="r-sec" aria-label="Próximo evento">
+              <div className="r-sec-head">
+                <div className="r-sec-title">
+                  <h2>Próximo evento</h2>
+                </div>
+                <Link className="r-link" to={`${base}/eventos`}>Ver eventos →</Link>
               </div>
-            ) : <p className="mu">Todavía no hay narrativas detectadas.</p>}
-          </section>
+
+              <div className="r-event-body">
+                {proximo ? (
+                  <>
+                    <div className="r-event-kicker">
+                      <StatusDot variant="success" label={proximo.estado} />
+                      <span>{proximo.estado}</span>
+                      {enDias != null ? (
+                        <>
+                          <span className="r-sep" aria-hidden="true">·</span>
+                          <span>{enDias === 0 ? 'Hoy' : `En ${enDias} ${enDias === 1 ? 'día' : 'días'}`}</span>
+                        </>
+                      ) : null}
+                    </div>
+                    <h3 className="r-event-name">{proximo.nombre}</h3>
+                    <div className="r-event-meta">
+                      {fecha(proximo.fecha_inicio, 'dia').replace(/^./, (c) => c.toUpperCase())}
+                      {proximo.sede ? ` · ${[proximo.sede, proximo.ciudad].filter(Boolean).join(', ')}` : ''}
+                    </div>
+                    <div className="r-event-foot">
+                      <span className="r-meta">{proximo.tipo} · {proximo.origen.toLowerCase()}</span>
+                      <Link className="r-link" to={`${base}/eventos/${proximo.id}`}>Abrir evento →</Link>
+                    </div>
+                  </>
+                ) : (
+                  <EmptyState
+                    isCompact
+                    title={borrador ? 'Sin eventos programados' : 'Sin eventos por venir'}
+                    description={
+                      borrador
+                        ? `Hay un borrador por completar: ${borrador.nombre}.`
+                        : 'No hay eventos programados en el calendario de la campaña.'
+                    }
+                    actions={
+                      borrador ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label="Completar borrador"
+                          onClick={() => navigate(`${base}/eventos/${borrador.id}`)}
+                        />
+                      ) : puedeEditar ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label="Crear evento"
+                          onClick={() => navigate(`${base}/eventos/nuevo`)}
+                        />
+                      ) : undefined
+                    }
+                  />
+                )}
+              </div>
+            </section>
+          </aside>
         </div>
       </main>
     </Carga>

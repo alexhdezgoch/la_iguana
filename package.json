@@ -12,14 +12,18 @@
     "db:local": "bash scripts/db-local.sh"
   },
   "dependencies": {
+    "@astryxdesign/core": "^0.7.18",
+    "@astryxdesign/theme-neutral": "^0.7.18",
+    "@stylexjs/stylex": "^0.19.2",
     "@supabase/supabase-js": "^2.45.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-router-dom": "^6.26.0"
   },
   "devDependencies": {
-    "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
+    "@astryxdesign/cli": "^0.7.18",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.1",
     "pg": "^8.23.1",
     "typescript": "^5.5.4",

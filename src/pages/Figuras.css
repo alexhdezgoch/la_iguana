@@ -1,4 +1,391 @@
-/* Figuras: la demo no trae reglas propias; estas solo reemplazan estilos en línea de la demo. */
-.pg-figuras .fg-filtros{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
-.pg-figuras .fg-lk{border:0;background:none;padding:0;font:inherit;font-size:inherit;color:var(--acc);font-weight:600;cursor:pointer}
-.pg-figuras .fg-lk:hover{text-decoration:underline}
+/* Figuras: directorio editorial a pantalla completa (Stripe + Apple + Paper, Astryx). */
+.page.pg-figuras {
+  max-width: none;
+  padding: 0;
+  gap: 0;
+  background: #fff;
+  min-height: calc(100vh - 49px);
+  display: flex;
+  flex-direction: column;
+}
+.page.pg-figuras > * {
+  animation: none;
+}
+
+/* Wana forest green on Astryx primary CTA */
+.pg-figuras .wana-primary-btn button {
+  background: #285A32 !important;
+  color: #fff !important;
+  border-color: #285A32 !important;
+}
+.pg-figuras .wana-primary-btn button:hover {
+  background: #1F4727 !important;
+}
+
+/* Slim 48px top command bar */
+.pg-figuras .fg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 48px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--div);
+  background: #fff;
+}
+.pg-figuras .fg-bar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.pg-figuras .fg-h1 {
+  font: 600 18px/24px 'Libre Franklin', system-ui, sans-serif;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  margin: 0;
+}
+.pg-figuras .fg-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+.pg-figuras .fg-summary b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.pg-figuras .fg-sep {
+  opacity: 0.45;
+}
+.pg-figuras .fg-risk-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink2);
+}
+.pg-figuras .fg-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.pg-figuras .fg-search {
+  width: 240px;
+}
+
+/* Slim subbar */
+.pg-figuras .fg-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--div);
+  background: #FAFBF9;
+}
+.pg-figuras .fg-subbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.pg-figuras .fg-count {
+  font-size: 12px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pg-figuras .fg-check {
+  color: #285A32;
+  font-weight: 600;
+}
+
+/* Empty states */
+.pg-figuras .fg-empty {
+  padding: 56px 24px;
+}
+
+/* Full-bleed Stripe-style data table */
+.pg-figuras .fg-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  flex: 1;
+  background: #fff;
+}
+.pg-figuras .fg-table {
+  width: 100%;
+  min-width: 820px;
+  border-collapse: collapse;
+  background: #fff;
+}
+.pg-figuras .fg-table thead th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--div);
+  background: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ink3);
+  text-align: left;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+.pg-figuras .fg-table thead th:first-child,
+.pg-figuras .fg-table tbody td:first-child {
+  padding-left: 20px;
+}
+.pg-figuras .fg-table thead th:last-child,
+.pg-figuras .fg-table tbody td:last-child {
+  padding-right: 20px;
+}
+.pg-figuras .fg-table th.r,
+.pg-figuras .fg-table td.r {
+  text-align: right;
+}
+
+.pg-figuras .fg-row td {
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--div);
+  vertical-align: middle;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink);
+  transition: background 0.08s var(--e);
+}
+.pg-figuras .fg-row:hover td {
+  background: #FAFBF9;
+}
+.pg-figuras .fg-row.is-propia td {
+  background: #FAFBF9;
+}
+.pg-figuras .fg-row.is-propia:hover td {
+  background: #EEF5EF;
+}
+
+/* Figura identity cell */
+.pg-figuras .col-figura {
+  width: 34%;
+}
+.pg-figuras .fg-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.pg-figuras .fg-ini {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: #F1F4F0;
+  color: var(--ink2);
+  border: 1px solid rgba(22, 32, 25, 0.08);
+}
+.pg-figuras .fg-ini.own {
+  background: #EEF5EF;
+  color: #285A32;
+  border-color: rgba(40, 90, 50, 0.22);
+}
+.pg-figuras .fg-id {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.pg-figuras .fg-name {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pg-figuras .fg-name:hover {
+  color: #285A32;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pg-figuras .fg-meta {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Relación cell */
+.pg-figuras .col-rel {
+  white-space: nowrap;
+}
+.pg-figuras .fg-rel-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  color: var(--ink2);
+}
+
+/* Participación cell */
+.pg-figuras .col-part {
+  width: 170px;
+  white-space: nowrap;
+}
+.pg-figuras .fg-part {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pg-figuras .fg-part-val {
+  flex: 0 0 46px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pg-figuras .fg-bar-track {
+  flex: 1;
+  min-width: 64px;
+  height: 4px;
+  border-radius: 999px;
+  background: #ECEFE9;
+  overflow: hidden;
+}
+.pg-figuras .fg-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+/* Menciones & Sentimiento neto */
+.pg-figuras .fg-num {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.pg-figuras .fg-num-b {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pg-figuras .fg-neto-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+.pg-figuras .fg-neto {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.pg-figuras .fg-dist {
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Riesgo cell */
+.pg-figuras .col-riesgo {
+  white-space: nowrap;
+}
+.pg-figuras .fg-risk-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.pg-figuras .fg-risk-lvl {
+  font-size: 12px;
+  color: var(--ink3);
+}
+
+/* Sin corte */
+.pg-figuras .fg-nocorte {
+  font-size: 12px;
+  color: var(--ink3);
+}
+
+/* Action column */
+.pg-figuras .col-act {
+  white-space: nowrap;
+  width: 1%;
+}
+.pg-figuras .fg-act {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink3);
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: color 0.1s var(--e), background 0.1s var(--e);
+}
+.pg-figuras .fg-row:hover .fg-act {
+  color: #285A32;
+}
+.pg-figuras .fg-act:hover {
+  background: #EEF5EF;
+  color: #285A32;
+}
+
+/* Footer strip */
+.pg-figuras .fg-foot {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--div);
+  background: #FAFBF9;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+}
+.pg-figuras .fg-period {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pg-figuras .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 820px) {
+  .pg-figuras .fg-search {
+    width: 100%;
+    max-width: none;
+  }
+  .pg-figuras .fg-bar-right {
+    width: 100%;
+  }
+  .pg-figuras .fg-bar-right .fg-search {
+    flex: 1;
+  }
+}
