@@ -1,16 +1,21 @@
-// Panel de detalle de una alerta: acciones de estado, por qué se disparó, evidencia, pasos sugeridos, notas y actividad.
+// Panel de detalle de una alerta: barra de acciones fija, explicación, gráfica, evidencia, pasos, notas y actividad.
 // Cada cambio de estado pasa por la función cambiar_alerta (850_funciones.sql): cambia `alertas` y deja la fila de
 // `alerta_actividad` (y la nota interna, si la hay) en una sola transacción, firmada por la persona de la sesión.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { Divider } from '@astryxdesign/core/Divider';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { TextArea } from '@astryxdesign/core/TextArea';
 import { avisar, db } from '../../lib/db';
 import { useTabla } from '../../lib/hooks';
-import { SEVERIDAD, compacto, fecha, num, pct } from '../../lib/formato';
+import { compacto, fecha, num, pct } from '../../lib/formato';
 import type { Alerta, AlertaActividad, Campana, EstadoAlerta, Evento, FiguraCampana, Narrativa, NotaInterna, Persona, ReglaAlerta, Tema } from '../../lib/tipos';
 import { useAcciones } from '../../shell/Acciones';
 import { Grafica } from './Grafica';
 import {
-  CLASE_ESTADO, CLASE_TONO, MOTIVOS_DESCARTE, PREFIJO_PASO, ahoraEn, alas7, diasAlLunes, masHoras, momento, textoActividad, vencida,
+  MOTIVOS_DESCARTE, PREFIJO_PASO, ahoraEn, alas7, diasAlLunes, masHoras, momento, textoActividad, vencida,
 } from './comun';
 
 export interface Contexto {
@@ -23,6 +28,8 @@ export interface Contexto {
 }
 
 const DIR: Record<string, string> = { Favorable: 'a favor', Desfavorable: 'en contra', Posicionamiento: 'posicionamiento', 'Sin dirección': 'sin dirección' };
+const SEV_DOT: Record<string, 'error' | 'warning' | 'neutral'> = { Alta: 'error', Media: 'warning', Baja: 'neutral' };
+const SENT_DOT: Record<string, 'success' | 'neutral' | 'error'> = { Favorable: 'success', Neutral: 'neutral', Desfavorable: 'error' };
 
 /** Contexto derivado de las filas ligadas (narrativa, evento, tema) más el texto guardado en detalle.contexto. */
 function contextoDe(a: Alerta, cx: Contexto): string {
@@ -48,9 +55,9 @@ function enlaceDe(a: Alerta, base: string): { texto: string; a: string } | null 
   const pref: string | undefined = a.detalle?.contexto?.enlace;
   const orden = pref === 'temas' ? ['temas', 'evento', 'figura'] : pref === 'figura' ? ['figura', 'evento', 'temas'] : ['evento', 'figura', 'temas'];
   for (const k of orden) {
-    if (k === 'evento' && a.evento_id) return { texto: 'Ver el evento', a: `${base}/eventos/${a.evento_id}` };
-    if (k === 'figura' && a.figura_id) return { texto: 'Ver la figura', a: `${base}/figuras/${a.figura_id}` };
-    if (k === 'temas' && (a.tema_id || a.narrativa_id)) return { texto: 'Ver temas y narrativas', a: `${base}/temas` };
+    if (k === 'evento' && a.evento_id) return { texto: 'Ver evento →', a: `${base}/eventos/${a.evento_id}` };
+    if (k === 'figura' && a.figura_id) return { texto: 'Ver figura →', a: `${base}/figuras/${a.figura_id}` };
+    if (k === 'temas' && (a.tema_id || a.narrativa_id)) return { texto: 'Ver temas →', a: `${base}/temas` };
   }
   return null;
 }
@@ -82,6 +89,7 @@ export function Detalle({ alerta: a, campana, cx, responsables, yo, puedeEditar,
   const hechos = new Set(actividad.datos.filter((l) => l.texto.startsWith(PREFIJO_PASO)).map((l) => l.texto.slice(PREFIJO_PASO.length)));
   const ctx = contextoDe(a, cx);
   const enlace = enlaceDe(a, base);
+  const esVencida = vencida(a, campana);
 
   /** Cambia la alerta y deja constancia en la actividad. */
   async function registrar(cambios: Partial<Alerta>, texto: string, ok: string) {
@@ -127,23 +135,11 @@ export function Detalle({ alerta: a, campana, cx, responsables, yo, puedeEditar,
     } catch (e) { aviso(e instanceof Error ? e.message : String(e)); } finally { setOcupado(false); }
   }
 
-  const menuBtn = (texto: string, clave: Exclude<Menu, null>) => (
-    <button key={clave} type="button" className="btn bg" aria-pressed={menu === clave} aria-expanded={menu === clave} disabled={!puedeEditar} onClick={() => setMenu(menu === clave ? null : clave)}>{texto}</button>
-  );
-  const principal = (texto: string, fn: () => void) => <button key={texto} type="button" className="btn bp" disabled={!puedeEditar || ocupado} onClick={fn}>{texto}</button>;
-  const resolverBtn = (primario: boolean) => (
-    <button key="resolver" type="button" className={primario ? 'btn bp' : 'btn bg'} aria-pressed={menu === 'resolver'} aria-expanded={menu === 'resolver'} disabled={!puedeEditar} onClick={() => setMenu(menu === 'resolver' ? null : 'resolver')}>Resolver</button>
-  );
-  const acciones = a.estado === 'Nueva' ? [principal('Tomar', () => tomar('tomó')), resolverBtn(false), menuBtn('Posponer', 'posponer'), menuBtn('Descartar', 'descartar'), menuBtn('Asignar', 'asignar')]
-    : a.estado === 'En revisión' ? [resolverBtn(true), menuBtn('Posponer', 'posponer'), menuBtn('Descartar', 'descartar'), menuBtn('Asignar', 'asignar')]
-    : a.estado === 'Pospuesta' ? [principal('Retomar', () => tomar('retomó')), resolverBtn(false), menuBtn('Posponer otra vez', 'posponer'), menuBtn('Descartar', 'descartar'), menuBtn('Asignar', 'asignar')]
-    : [principal('Reabrir', () => tomar('reabrió'))];
-
   // Nota de estado: se deriva de las columnas guardadas.
   let notaEstado = '';
   if (a.estado === 'Pospuesta') {
     notaEstado = a.pospuesta_hasta
-      ? (vencida(a, campana) ? `El plazo venció ${momento(a.pospuesta_hasta, campana)}. Retómala o vuelve a posponerla.` : `Pospuesta hasta ${momento(a.pospuesta_hasta, campana)}.`)
+      ? (esVencida ? `El plazo venció ${momento(a.pospuesta_hasta, campana)}. Retómala o vuelve a posponerla.` : `Pospuesta hasta ${momento(a.pospuesta_hasta, campana)}.`)
       : 'Pospuesta sin fecha.';
     if (a.detalle?.nota_estado) notaEstado += ' ' + a.detalle.nota_estado;
   } else if (a.estado === 'Resuelta') {
@@ -159,165 +155,373 @@ export function Detalle({ alerta: a, campana, cx, responsables, yo, puedeEditar,
     ['Hasta el lunes 7:00', alas7(campana, diasAlLunes(campana))],
   ];
 
+  const abierta = a.estado === 'Nueva' || a.estado === 'En revisión' || a.estado === 'Pospuesta';
+
   return (
-    <div className="col c3">
-      <aside className="card al-sel" aria-label="Detalle de la alerta">
-        <div className="ch">
-          <span className="mm">
-            <span className={SEVERIDAD[a.severidad]}>Severidad {a.severidad.toLowerCase()}</span>
-            {a.tipo ? <span className="chip ring">{a.tipo}</span> : null}
-          </span>
-          <span className={CLASE_ESTADO[a.estado]}>{a.estado}{vencida(a, campana) ? ' · vencida' : ''}</span>
+    <aside className="det" aria-label="Detalle de la alerta">
+      {/* Sticky top action bar */}
+      <div className="det-bar">
+        <div className="det-bar-left">
+          <StatusDot variant={SEV_DOT[a.severidad] ?? 'neutral'} label={`Severidad ${a.severidad.toLowerCase()}`} />
+          <span className="det-status-txt">{a.estado}</span>
+          {a.severidad === 'Alta' ? <Badge variant="error" label="Alta" /> : null}
+          {esVencida ? <Badge variant="error" label="Vencida" /> : null}
         </div>
-        <h2 style={{ fontSize: 17, lineHeight: '24px' }}>{a.texto}</h2>
-        <p className="mu">
-          {fig ? <><Link to={`${base}/figuras/${fig.figura_id}`}>{fig.nombre}</Link> · {fig.relacion} · </> : null}
-          disparada {momento(a.detectada_en, campana)} · responsable: {respTxt}
-        </p>
-        {notaEstado ? <p className="sm well fade">{notaEstado}</p> : null}
-        <div className="al-acts">{acciones}</div>
-        {!puedeEditar ? <p className="mu">Tu rol en esta campaña es de consulta: puedes ver la alerta, pero no cambiarla.</p> : null}
 
-        {menu === 'posponer' ? (
-          <div className="well fade al-menu">
-            <span className="kl">Posponer hasta</span>
-            <div className="al-acts">
-              {opcionesPosponer.map(([t, hasta]) => <button key={t} type="button" className="btn bg" disabled={ocupado} onClick={() => posponer(hasta)}>{t}</button>)}
-            </div>
-            <span className="mu">Al llegar la hora, la alerta aparece como vencida en Pospuestas para que alguien la retome.</span>
-          </div>
-        ) : null}
-        {menu === 'descartar' ? (
-          <div className="well fade al-menu">
-            <span className="kl">Motivo para descartar</span>
-            <div className="al-acts">
-              {MOTIVOS_DESCARTE.map((m) => <button key={m} type="button" className="btn bg" disabled={ocupado} onClick={() => cerrar('Descartada', m, `descartó la alerta · ${m}`, 'Alerta descartada')}>{m}</button>)}
-            </div>
-          </div>
-        ) : null}
-        {menu === 'resolver' ? (
-          <div className="well fade al-menu">
-            <label className="kl" htmlFor={`motivo-${a.id}`}>Cómo se resolvió</label>
-            <textarea id={`motivo-${a.id}`} className="ta" rows={2} value={motivo} placeholder="Qué se hizo o por qué ya no requiere atención" onChange={(e) => setMotivo(e.target.value)} />
-            <div className="al-acts">
-              <button type="button" className="btn bp" disabled={ocupado || !motivo.trim()} onClick={() => cerrar('Resuelta', motivo.trim(), 'resolvió la alerta', 'Alerta resuelta')}>Resolver alerta</button>
-              <span className="mu">El motivo queda en la alerta y en su actividad.</span>
-            </div>
-          </div>
-        ) : null}
-        {menu === 'asignar' ? (
-          <div className="well fade al-menu">
-            <span className="kl">Asignar a</span>
-            <div className="al-acts">
-              {responsables.filter((p) => p.id !== a.responsable_id).map((p) => (
-                <button key={p.id} type="button" className="btn bg" disabled={ocupado} onClick={() => asignar(p)}>{p.nombre}{p.id === yo?.id ? ' (tú)' : ''}</button>
-              ))}
-              {a.responsable_id ? <button type="button" className="btn bg" disabled={ocupado} onClick={() => asignar(null)}>Quitar responsable</button> : null}
-            </div>
-          </div>
-        ) : null}
-      </aside>
-
-      <section className="card">
-        <div className="ch"><h2>Por qué se disparó</h2><span className="mu">{a.disparos > 1 ? `${a.disparos} disparos agrupados` : '1 disparo'}</span></div>
-        {a.explicacion ? <p style={{ color: '#454E48' }}>{a.explicacion}</p> : null}
-        <div className="dl">
-          <div><span className="kl">Regla</span><span className="b">{regla?.nombre ?? 'Sin regla ligada'}</span></div>
-          <div><span className="kl">Valor</span><span className="b">{a.valor ?? 'Sin datos'}</span></div>
-          <div><span className="kl">Umbral</span><span className="b">{a.umbral ?? 'Sin datos'}</span></div>
-          <div><span className="kl">Ventana</span><span className="b">{a.ventana ?? 'Sin datos'}</span></div>
-        </div>
-        {g ? <Grafica g={g} disparo={momento(a.detectada_en, campana)} campana={campana} /> : <p className="mu">Esta alerta no trae la serie que la disparó.</p>}
-      </section>
-
-      <section className="card">
-        <div className="ch">
-          <h2>Evidencia</h2>
-          <Link className="lk" to={`${base}/menciones${filtroMenciones(a)}`}>Ver en Menciones</Link>
-        </div>
-        {evidencia.length ? (
-          <div className="list">
-            {evidencia.map((e, i) => (
-              <div className="li" key={i} style={{ alignItems: 'flex-start' }}>
-                <div className="gr">
-                  <span className="mu"><span className="b" style={{ color: '#454E48' }}>{String(e.fuente ?? 'Fuente')}</span>{e.canal ? ` · ${e.canal}` : ''}{e.publicada_en ? ` · ${momento(String(e.publicada_en), campana)}` : ''}</span>
-                  <span>{String(e.descripcion ?? '')}</span>
-                </div>
-                {typeof e.alcance === 'number' ? <span className="sm r" style={{ flex: 'none' }}><span className="b">{e.alcance >= 1_000_000 ? compacto(e.alcance) : num(e.alcance)}</span><br /><span className="mu">alcance</span></span> : null}
-                {e.sentimiento ? <span className={CLASE_TONO[String(e.sentimiento)] ?? 'chip'} style={{ flex: '0 0 96px', justifyContent: 'center' }}>{String(e.sentimiento)}</span> : null}
-              </div>
-            ))}
-          </div>
-        ) : <p className="mu">Sin publicaciones guardadas como evidencia.</p>}
-        {ctx || enlace ? <p className="mu"><span className="b" style={{ color: '#454E48' }}>Contexto:</span> {ctx} {enlace ? <Link className="lk" to={enlace.a}>{enlace.texto}</Link> : null}</p> : null}
-        <p className="mu">Solo publicaciones públicas. Las cuentas ciudadanas se muestran sin nombre ni usuario.</p>
-      </section>
-
-      {pasos.length ? (
-        <section className="card">
-          <div className="ch"><h2>Siguiente paso sugerido</h2><span className="chip warn">Sugerencia, decide el equipo</span></div>
-          <div className="al-acts">
-            {pasos.map((p) => {
-              // Crear el evento de crisis no se hace desde aquí: lleva al formulario, con el tipo ya elegido.
-              if (/^crear evento de crisis$/i.test(p.trim())) {
-                return puedeEditar
-                  ? <Link key={p} className="btn bg" to={`${base}/eventos/nuevo?tipo=Crisis`}>{p}</Link>
-                  : <button key={p} type="button" className="btn bg" disabled>{p}</button>;
-              }
-              const hecho = hechos.has(p);
-              return (
-                <button key={p} type="button" className="btn bg" aria-pressed={hecho} disabled={!puedeEditar || hecho || ocupado}
-                  onClick={() => registrar({}, PREFIJO_PASO + p, 'Paso anotado en la actividad')}>
-                  {(hecho ? 'Hecho: ' : 'Marcar como hecho: ') + p.charAt(0).toLowerCase() + p.slice(1)}
-                </button>
-              );
-            })}
-          </div>
-          <p className="mu">Sugerencias según el tipo de alerta. Nada se publica ni se envía desde aquí: marcar un paso solo deja constancia en la actividad de que el equipo lo hizo.</p>
-        </section>
-      ) : null}
-
-      {!esCliente ? (
-        <section className="card">
-          <div className="ch">
-            <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4" /></svg>
-              Notas internas
-            </h2>
-            <span className="mu">No se incluyen en reportes ni exportaciones</span>
-          </div>
-          {notas.datos.map((n) => (
-            <div className="well sm fade" key={n.id}>
-              <span className="b">{n.autor_id ? (cx.personas.get(n.autor_id)?.nombre ?? 'Equipo') : 'Equipo'}</span> <span className="mu">· {momento(n.creada_en, campana)}</span><br />{n.texto}
-            </div>
-          ))}
-          {!notas.datos.length && !puedeEditar ? <p className="mu">Sin notas en esta alerta.</p> : null}
+        <div className="det-bar-acts">
           {puedeEditar ? (
-            <>
-              <textarea className="ta" rows={2} aria-label="Nota interna" placeholder="Qué se revisó y qué se decidió" value={nota} onChange={(e) => setNota(e.target.value)} />
-              <div className="al-acts" style={{ alignItems: 'center' }}>
-                <button type="button" className="btn bg" disabled={!nota.trim() || ocupado} onClick={guardarNota}>Guardar nota</button>
-                <span className="mu">Tampoco viajan en los avisos por WhatsApp, Telegram o Slack.</span>
-              </div>
-            </>
+            abierta ? (
+              <>
+                {a.estado !== 'En revisión' ? (
+                  <span className="wana-primary-btn">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      label="En revisión"
+                      isLoading={ocupado}
+                      onClick={() => void tomar(a.estado === 'Pospuesta' ? 'retomó' : 'tomó')}
+                    />
+                  </span>
+                ) : null}
+                {a.estado === 'En revisión' ? (
+                  <span className="wana-primary-btn">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      label="Resolver"
+                      isDisabled={ocupado}
+                      onClick={() => setMenu(menu === 'resolver' ? null : 'resolver')}
+                    />
+                  </span>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label="Resolver"
+                    isDisabled={ocupado}
+                    onClick={() => setMenu(menu === 'resolver' ? null : 'resolver')}
+                  />
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  label="Posponer"
+                  isDisabled={ocupado}
+                  onClick={() => setMenu(menu === 'posponer' ? null : 'posponer')}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  label="Descartar"
+                  isDisabled={ocupado}
+                  onClick={() => setMenu(menu === 'descartar' ? null : 'descartar')}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  label="Asignar"
+                  isDisabled={ocupado}
+                  onClick={() => setMenu(menu === 'asignar' ? null : 'asignar')}
+                />
+              </>
+            ) : (
+              <span className="wana-primary-btn">
+                <Button variant="primary" size="sm" label="Reabrir" isLoading={ocupado} onClick={() => void tomar('reabrió')} />
+              </span>
+            )
           ) : null}
-        </section>
+        </div>
+      </div>
+
+      {/* Inline action drawers directly under sticky bar */}
+      {menu === 'posponer' ? (
+        <div className="det-drawer">
+          <span className="kl">Posponer hasta</span>
+          <div className="det-drawer-acts">
+            {opcionesPosponer.map(([t, hasta]) => (
+              <Button key={t} variant="secondary" size="sm" label={t} isDisabled={ocupado} onClick={() => void posponer(hasta)} />
+            ))}
+            <Button variant="ghost" size="sm" label="Cancelar" onClick={() => setMenu(null)} />
+          </div>
+          <span className="mu">Al llegar la hora, la alerta aparece como vencida en Pospuestas para retomarla.</span>
+        </div>
       ) : null}
 
-      <section className="card">
-        <div className="ch"><h2>Actividad</h2><span className="mu">Registro interno de la alerta</span></div>
-        {actividad.datos.length ? (
-          <div className="tlx">
-            {actividad.datos.map((l) => (
-              <div key={l.id} className={nuevas.includes(l.id) ? 'tle nw fade' : 'tle'}>
-                <span className="sm">{textoActividad(l, cx.personas)}</span>
-                <span className="mu">{momento(l.creada_en, campana)}</span>
-              </div>
+      {menu === 'descartar' ? (
+        <div className="det-drawer">
+          <span className="kl">Motivo para descartar</span>
+          <div className="det-drawer-acts">
+            {MOTIVOS_DESCARTE.map((m) => (
+              <Button
+                key={m}
+                variant="secondary"
+                size="sm"
+                label={m}
+                isDisabled={ocupado}
+                onClick={() => void cerrar('Descartada', m, `descartó la alerta · ${m}`, 'Alerta descartada')}
+              />
             ))}
+            <Button variant="ghost" size="sm" label="Cancelar" onClick={() => setMenu(null)} />
           </div>
-        ) : <p className="mu">{actividad.cargando ? 'Cargando…' : 'Sin actividad registrada.'}</p>}
-      </section>
+        </div>
+      ) : null}
 
-    </div>
+      {menu === 'resolver' ? (
+        <div className="det-drawer">
+          <TextArea
+            label="Cómo se resolvió"
+            placeholder="Qué se hizo o por qué ya no requiere atención"
+            value={motivo}
+            onChange={(val) => setMotivo(val)}
+          />
+          <div className="det-drawer-acts">
+            <span className="wana-primary-btn">
+              <Button
+                variant="primary"
+                size="sm"
+                label="Resolver alerta"
+                isLoading={ocupado}
+                isDisabled={!motivo.trim()}
+                onClick={() => void cerrar('Resuelta', motivo.trim(), 'resolvió la alerta', 'Alerta resuelta')}
+              />
+            </span>
+            <Button variant="ghost" size="sm" label="Cancelar" onClick={() => setMenu(null)} />
+            <span className="mu">El motivo queda en la alerta y en su actividad.</span>
+          </div>
+        </div>
+      ) : null}
+
+      {menu === 'asignar' ? (
+        <div className="det-drawer">
+          <span className="kl">Asignar a</span>
+          <div className="det-drawer-acts">
+            {responsables.filter((p) => p.id !== a.responsable_id).map((p) => (
+              <Button
+                key={p.id}
+                variant="secondary"
+                size="sm"
+                label={`${p.nombre}${p.id === yo?.id ? ' (tú)' : ''}`}
+                isDisabled={ocupado}
+                onClick={() => void asignar(p)}
+              />
+            ))}
+            {a.responsable_id ? (
+              <Button variant="ghost" size="sm" label="Quitar responsable" isDisabled={ocupado} onClick={() => void asignar(null)} />
+            ) : null}
+            <Button variant="ghost" size="sm" label="Cancelar" onClick={() => setMenu(null)} />
+          </div>
+        </div>
+      ) : null}
+
+      {/* Main detail body */}
+      <div className="det-body">
+        <div className="det-head">
+          <div className="det-meta">
+            {a.tipo ? <span>{a.tipo}</span> : null}
+            {a.tipo ? <span>·</span> : null}
+            <span>Disparada {momento(a.detectada_en, campana)}</span>
+            <span>·</span>
+            <span>Responsable: {respTxt}</span>
+          </div>
+          <h2 className="det-title">{a.texto}</h2>
+          <div className="det-links">
+            <Link className="det-next" to={`${base}/menciones${filtroMenciones(a)}`}>Ver menciones →</Link>
+            {fig ? (
+              <Link className="det-next" to={`${base}/figuras/${fig.figura_id}`}>Ver figura ({fig.nombre}) →</Link>
+            ) : enlace ? (
+              <Link className="det-next" to={enlace.a}>{enlace.texto}</Link>
+            ) : null}
+          </div>
+          {notaEstado ? <p className="det-notice">{notaEstado}</p> : null}
+          {!puedeEditar ? <p className="mu">Tu rol en esta campaña es de consulta: puedes ver la alerta, pero no cambiarla.</p> : null}
+        </div>
+
+        <Divider variant="subtle" />
+
+        {/* Por qué se disparó */}
+        <section className="det-sec">
+          <div className="det-sec-head">
+            <h3 className="det-sec-title">Por qué se disparó</h3>
+            <span className="mu">{a.disparos > 1 ? `${a.disparos} disparos agrupados` : '1 disparo'}</span>
+          </div>
+          {a.explicacion ? <p className="det-explain">{a.explicacion}</p> : null}
+
+          <div className="det-metrics">
+            <div className="det-metric">
+              <span className="det-metric-k">Regla</span>
+              <span className="det-metric-v" title={regla?.nombre ?? undefined}>{regla?.nombre ?? 'Sin regla'}</span>
+            </div>
+            <div className="det-metric">
+              <span className="det-metric-k">Valor</span>
+              <span className="det-metric-v">{a.valor ?? 'Sin datos'}</span>
+            </div>
+            <div className="det-metric">
+              <span className="det-metric-k">Umbral</span>
+              <span className="det-metric-v">{a.umbral ?? 'Sin datos'}</span>
+            </div>
+            <div className="det-metric">
+              <span className="det-metric-k">Ventana</span>
+              <span className="det-metric-v">{a.ventana ?? 'Sin datos'}</span>
+            </div>
+          </div>
+
+          {g ? (
+            <div className="det-chart">
+              <Grafica g={g} disparo={momento(a.detectada_en, campana)} campana={campana} />
+            </div>
+          ) : (
+            <p className="mu">Esta alerta no trae la serie que la disparó.</p>
+          )}
+        </section>
+
+        <Divider variant="subtle" />
+
+        {/* Evidencia */}
+        <section className="det-sec">
+          <div className="det-sec-head">
+            <h3 className="det-sec-title">Evidencia</h3>
+            <Link className="det-next" to={`${base}/menciones${filtroMenciones(a)}`}>Ver menciones →</Link>
+          </div>
+          {evidencia.length ? (
+            <div className="det-ev-list">
+              {evidencia.map((e, i) => {
+                const s = e.sentimiento ? String(e.sentimiento) : null;
+                return (
+                  <div className="det-ev-row" key={i}>
+                    <div className="det-ev-main">
+                      <span className="det-ev-meta">
+                        <b>{String(e.fuente ?? 'Fuente')}</b>
+                        {e.canal ? ` · ${e.canal}` : ''}
+                        {e.publicada_en ? ` · ${momento(String(e.publicada_en), campana)}` : ''}
+                      </span>
+                      <span className="det-ev-desc">{String(e.descripcion ?? '')}</span>
+                    </div>
+                    <div className="det-ev-side">
+                      {typeof e.alcance === 'number' ? (
+                        <span><b>{e.alcance >= 1_000_000 ? compacto(e.alcance) : num(e.alcance)}</b> <span className="mu">alcance</span></span>
+                      ) : null}
+                      {s ? (
+                        <span className="det-ev-sent">
+                          <StatusDot variant={SENT_DOT[s] ?? 'neutral'} label={s} />
+                          <span>{s}</span>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="mu">Sin publicaciones guardadas como evidencia.</p>
+          )}
+          {ctx || enlace ? (
+            <p className="mu">
+              <span className="b" style={{ color: 'var(--ink2)' }}>Contexto:</span> {ctx}{' '}
+              {enlace ? <Link className="det-next" to={enlace.a}>{enlace.texto}</Link> : null}
+            </p>
+          ) : null}
+          <p className="mu">Solo publicaciones públicas. Las cuentas ciudadanas se muestran sin nombre ni usuario.</p>
+        </section>
+
+        {/* Siguiente paso sugerido */}
+        {pasos.length ? (
+          <>
+            <Divider variant="subtle" />
+            <section className="det-sec">
+              <div className="det-sec-head">
+                <h3 className="det-sec-title">Siguiente paso sugerido</h3>
+                <span className="mu">Decide el equipo</span>
+              </div>
+              <div className="det-drawer-acts">
+                {pasos.map((p) => {
+                  if (/^crear evento de crisis$/i.test(p.trim())) {
+                    return puedeEditar
+                      ? <Link key={p} className="det-next" to={`${base}/eventos/nuevo?tipo=Crisis`}>{p} →</Link>
+                      : <Button key={p} variant="secondary" size="sm" label={p} isDisabled />;
+                  }
+                  const hecho = hechos.has(p);
+                  return (
+                    <Button
+                      key={p}
+                      variant={hecho ? 'ghost' : 'secondary'}
+                      size="sm"
+                      label={(hecho ? 'Hecho: ' : 'Marcar como hecho: ') + p.charAt(0).toLowerCase() + p.slice(1)}
+                      isDisabled={!puedeEditar || hecho || ocupado}
+                      onClick={() => void registrar({}, PREFIJO_PASO + p, 'Paso anotado en la actividad')}
+                    />
+                  );
+                })}
+              </div>
+              <p className="mu">Nada se publica ni se envía desde aquí: marcar un paso solo deja constancia en la actividad.</p>
+            </section>
+          </>
+        ) : null}
+
+        {/* Notas internas (oculta al rol Cliente) */}
+        {!esCliente ? (
+          <>
+            <Divider variant="subtle" />
+            <section className="det-sec">
+              <div className="det-sec-head">
+                <h3 className="det-sec-title">Notas internas</h3>
+                <span className="mu">Ocultas al cliente y fuera de reportes</span>
+              </div>
+              {notas.datos.map((n) => (
+                <div className="det-note-item" key={n.id}>
+                  <span className="b">{n.autor_id ? (cx.personas.get(n.autor_id)?.nombre ?? 'Equipo') : 'Equipo'}</span>{' '}
+                  <span className="mu">· {momento(n.creada_en, campana)}</span>
+                  <div>{n.texto}</div>
+                </div>
+              ))}
+              {!notas.datos.length && !puedeEditar ? <p className="mu">Sin notas en esta alerta.</p> : null}
+              {puedeEditar ? (
+                <div className="det-note-form">
+                  <TextArea
+                    label="Nueva nota interna"
+                    isLabelHidden
+                    placeholder="Qué se revisó y qué se decidió…"
+                    value={nota}
+                    onChange={(val) => setNota(val)}
+                  />
+                  <div className="det-drawer-acts">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      label="Guardar nota"
+                      isLoading={ocupado}
+                      isDisabled={!nota.trim()}
+                      onClick={() => void guardarNota()}
+                    />
+                    <span className="mu">No viajan en avisos por WhatsApp, Telegram o Slack.</span>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          </>
+        ) : null}
+
+        <Divider variant="subtle" />
+
+        {/* Actividad */}
+        <section className="det-sec">
+          <div className="det-sec-head">
+            <h3 className="det-sec-title">Actividad</h3>
+            <span className="mu">Registro interno</span>
+          </div>
+          {actividad.datos.length ? (
+            <div className="tlx">
+              {actividad.datos.map((l) => (
+                <div key={l.id} className={nuevas.includes(l.id) ? 'tle nw' : 'tle'}>
+                  <span className="sm">{textoActividad(l, cx.personas)}</span>
+                  <span className="mu">{momento(l.creada_en, campana)}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="mu">{actividad.cargando ? 'Cargando…' : 'Sin actividad registrada.'}</p>
+          )}
+        </section>
+      </div>
+    </aside>
   );
 }

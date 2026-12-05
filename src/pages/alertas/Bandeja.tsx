@@ -1,20 +1,33 @@
-// Bandeja: conteo por estado (filtra), severidad, "Asignadas a mí", lista y detalle.
-// Filtro, severidad y alerta abierta viven en la URL: ?filtro=&sev=&mias=1&alerta=<id>.
-import { useState } from 'react';
+// Bandeja de triage a pantalla completa: subbar de estado + filtros + split pane lista/detalle.
+// Estado en URL: ?filtro=&sev=&fig=&mias=1&alerta=<id>.
+import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { SEVERIDAD } from '../../lib/formato';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSubMenu } from '@astryxdesign/core/DropdownMenu';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { Alerta, Campana, Persona } from '../../lib/tipos';
-import { CLASE_ESTADO, CLASE_REL, CUMPLE, FILTROS, inicialesDe, momento, ordenarAlertas, plural, vencida, type Filtro } from './comun';
+import { CUMPLE, FILTROS, momento, ordenarAlertas, plural, vencida, type Filtro } from './comun';
 import { Detalle, type Contexto } from './Detalle';
 
-const SEVS = ['Todas', 'Alta', 'Media', 'Baja'];
+const VISTAS_PRINCIPALES: Filtro[] = ['Abiertas', 'Pospuestas', 'Cerradas'];
+const SEVS = ['Alta', 'Media', 'Baja'] as const;
+const SEV_DOT: Record<string, 'error' | 'warning' | 'neutral'> = {
+  Alta: 'error',
+  Media: 'warning',
+  Baja: 'neutral',
+};
 
 export function Bandeja({ alertas, campana, cx, responsables, yo, puedeEditar, esCliente }: {
   alertas: Alerta[]; campana: Campana; cx: Contexto; responsables: Persona[]; yo: Persona | null; puedeEditar: boolean; esCliente: boolean;
 }) {
   const [params, setParams] = useSearchParams();
-  const filtro = (FILTROS as string[]).includes(params.get('filtro') ?? '') ? (params.get('filtro') as Filtro) : 'Abiertas';
-  const sev = SEVS.includes(params.get('sev') ?? '') ? params.get('sev')! : 'Todas';
+  const filtroParam = params.get('filtro') ?? '';
+  const filtro: Filtro = (FILTROS as string[]).includes(filtroParam) ? (filtroParam as Filtro) : 'Abiertas';
+  const sev = (SEVS as readonly string[]).includes(params.get('sev') ?? '') ? params.get('sev')! : null;
+  const figId = params.get('fig') || null;
   const mias = params.get('mias') === '1' && !!yo && puedeEditar;
   const elegida = params.get('alerta');
   // La alerta recién cambiada sigue a la vista aunque ya no cumpla el filtro, hasta que cambie el filtro.
@@ -28,85 +41,209 @@ export function Bandeja({ alertas, campana, cx, responsables, yo, puedeEditar, e
     setFija(null);
   };
 
-  const ordenadas = ordenarAlertas(alertas);
+  const ordenadas = useMemo(() => ordenarAlertas(alertas), [alertas]);
   const cuenta = (f: (a: Alerta) => boolean) => alertas.filter(f).length;
-  const nRes = cuenta((a) => a.estado === 'Resuelta'), nDes = cuenta((a) => a.estado === 'Descartada');
-  const nVencidas = cuenta((a) => vencida(a, campana));
-  const SUB: Record<Filtro, string> = {
-    Abiertas: 'Piden una decisión', Nuevas: 'Nadie las ha tomado', 'En revisión': 'Con responsable',
-    Pospuestas: nVencidas ? plural(nVencidas, 'con plazo vencido', 'con plazo vencido') : 'Con fecha para retomarlas',
-    Cerradas: `${plural(nRes, 'resuelta', 'resueltas')} · ${plural(nDes, 'descartada', 'descartadas')}`,
-  };
   const nMias = yo ? cuenta((a) => CUMPLE[filtro](a) && a.responsable_id === yo.id) : 0;
 
-  const visible = (a: Alerta) => CUMPLE[filtro](a) && (sev === 'Todas' || a.severidad === sev) && (!mias || a.responsable_id === yo?.id);
+  const figurasEnAlertas = useMemo(() => {
+    const ids = [...new Set(alertas.map((a) => a.figura_id).filter((id): id is string => !!id))];
+    return ids
+      .map((id) => ({
+        id,
+        nombre: cx.figuras.get(id)?.nombre ?? id,
+        cuenta: alertas.filter((a) => CUMPLE[filtro](a) && a.figura_id === id).length,
+      }))
+      .sort((a, b) => b.cuenta - a.cuenta || a.nombre.localeCompare(b.nombre));
+  }, [alertas, cx.figuras, filtro]);
+
+  const visible = (a: Alerta) =>
+    CUMPLE[filtro](a)
+    && (!sev || a.severidad === sev)
+    && (!figId || a.figura_id === figId)
+    && (!mias || a.responsable_id === yo?.id);
+
   // La alerta del enlace (?alerta=) y la recién cambiada se muestran aunque el filtro no las incluya.
   const items = ordenadas.filter((a) => visible(a) || a.id === fija || a.id === elegida);
   const sel = items.find((a) => a.id === elegida) ?? items[0] ?? null;
 
+  const filtroSubEstado = filtro === 'Nuevas' || filtro === 'En revisión';
+  const segValor = filtroSubEstado ? 'Abiertas' : filtro;
+  const totalFiltros = (sev ? 1 : 0) + (figId ? 1 : 0) + (mias ? 1 : 0) + (filtroSubEstado ? 1 : 0);
+  const limpiarFiltros = () => cambiar({ sev: null, fig: null, mias: null, ...(filtroSubEstado ? { filtro: null } : {}) });
+
   return (
     <>
-      <section className="kpis" aria-label="Alertas por estado">
-        {FILTROS.map((f) => (
-          <button key={f} type="button" className="kpi kb" aria-pressed={f === filtro} onClick={() => cambiar({ filtro: f === 'Abiertas' ? null : f })}>
-            <span className="kl">{f}</span>
-            <span className="kv s">{cuenta(CUMPLE[f])}</span>
-            <span className="mu">{SUB[f]}</span>
-          </button>
-        ))}
-      </section>
+      <div className="al-subbar">
+        <SegmentedControl
+          value={segValor}
+          onChange={(v) => cambiar({ filtro: v === 'Abiertas' ? null : v })}
+          label="Filtrar alertas por estado"
+          size="sm"
+        >
+          {VISTAS_PRINCIPALES.map((v) => (
+            <SegmentedControlItem key={v} value={v} label={`${v} · ${cuenta(CUMPLE[v])}`} />
+          ))}
+        </SegmentedControl>
 
-      <div className="al-filtros">
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <div className="seg" role="group" aria-label="Filtrar por severidad">
-            {SEVS.map((s) => <button key={s} type="button" className="pill" aria-pressed={s === sev} onClick={() => cambiar({ sev: s === 'Todas' ? null : s })}>{s}</button>)}
+        {totalFiltros > 0 ? (
+          <div className="al-chips" aria-label="Filtros activos">
+            {filtroSubEstado ? (
+              <button type="button" className="al-chip" onClick={() => cambiar({ filtro: null })} title="Quitar filtro">
+                <span className="mu">Estado:</span> {filtro} <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+            {sev ? (
+              <button type="button" className="al-chip" onClick={() => cambiar({ sev: null })} title="Quitar filtro">
+                <span className="mu">Severidad:</span> {sev} <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+            {figId ? (
+              <button type="button" className="al-chip" onClick={() => cambiar({ fig: null })} title="Quitar filtro">
+                <span className="mu">Figura:</span> {cx.figuras.get(figId)?.nombre ?? figId} <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+            {mias ? (
+              <button type="button" className="al-chip" onClick={() => cambiar({ mias: null })} title="Quitar filtro">
+                Asignadas a mí <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+            <Button variant="ghost" size="sm" label="Limpiar" onClick={limpiarFiltros} />
           </div>
-          {yo && puedeEditar ? (
-            <button type="button" className="btn bg" aria-pressed={mias} onClick={() => cambiar({ mias: mias ? null : '1' })}>Asignadas a mí · {nMias}</button>
-          ) : null}
+        ) : null}
+
+        <div className="al-subbar-right">
+          <span className={totalFiltros ? 'filtro-activo' : undefined}>
+            <DropdownMenu
+              button={{
+                label: totalFiltros ? `Filtrar (${totalFiltros})` : 'Filtrar',
+                size: 'sm',
+                variant: totalFiltros ? 'primary' : 'secondary',
+              }}
+              menuWidth={210}
+              footer={totalFiltros ? (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 6px' }}>
+                  <Button variant="ghost" size="sm" label="Limpiar filtros" onClick={limpiarFiltros} />
+                </div>
+              ) : undefined}
+            >
+              <DropdownMenuSubMenu label={sev ? `Severidad (1)` : 'Severidad'} menuWidth={200}>
+                {SEVS.map((s) => (
+                  <DropdownMenuCheckboxItem
+                    key={s}
+                    label={s}
+                    value={sev === s}
+                    onChange={(checked) => cambiar({ sev: checked ? s : null })}
+                    endContent={<span className="mu">{cuenta((a) => CUMPLE[filtro](a) && a.severidad === s)}</span>}
+                  />
+                ))}
+              </DropdownMenuSubMenu>
+
+              <DropdownMenuSubMenu label={figId ? 'Figura (1)' : 'Figura'} menuWidth={240}>
+                {figurasEnAlertas.length ? (
+                  figurasEnAlertas.map((f) => (
+                    <DropdownMenuCheckboxItem
+                      key={f.id}
+                      label={f.nombre}
+                      value={figId === f.id}
+                      onChange={(checked) => cambiar({ fig: checked ? f.id : null })}
+                      endContent={<span className="mu">{f.cuenta}</span>}
+                    />
+                  ))
+                ) : (
+                  <DropdownMenuItem label="Sin figuras" isDisabled />
+                )}
+              </DropdownMenuSubMenu>
+
+              {yo && puedeEditar ? (
+                <DropdownMenuCheckboxItem
+                  label="Asignadas a mí"
+                  value={mias}
+                  onChange={(checked) => cambiar({ mias: checked ? '1' : null })}
+                  endContent={<span className="mu">{nMias}</span>}
+                />
+              ) : null}
+            </DropdownMenu>
+          </span>
         </div>
-        <span className="mu">{plural(items.length, 'alerta.', 'alertas.')} Ordenadas por severidad y luego por hora.</span>
       </div>
 
-      <div className="row">
-        <section className="tw c2" aria-label="Lista de alertas">
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {items.map((a) => {
-              const fig = a.figura_id ? cx.figuras.get(a.figura_id) : undefined;
-              const tema = !fig && a.tema_id ? cx.temas.get(a.tema_id) : undefined;
-              const resp = a.responsable_id ? cx.personas.get(a.responsable_id) : undefined;
-              return (
-                <button key={a.id} type="button" className="mi" aria-pressed={sel?.id === a.id} onClick={() => { cambiar({ alerta: a.id }, true); setFija(fija); }}>
-                  <span className="mm">
-                    <span className={SEVERIDAD[a.severidad]}>{a.severidad}</span>
-                    <span className="mu">{[a.tipo, momento(a.detectada_en, campana)].filter(Boolean).join(' · ')}</span>
-                    <span className={CLASE_ESTADO[a.estado]} style={{ marginLeft: 'auto' }}>{a.estado}{vencida(a, campana) ? ' · vencida' : ''}</span>
-                  </span>
-                  <span className={a.estado === 'Nueva' ? 'b' : ''} style={{ fontSize: 15, lineHeight: '21px' }}>{a.texto}</span>
-                  <span className="mm">
-                    {fig ? <><span className="sm">{fig.nombre}</span><span className={CLASE_REL[fig.relacion] ?? 'chip'}>{fig.relacion}</span></> : <span className="sm">{tema ? `Tema: ${tema.nombre}` : 'Sin figura'}</span>}
-                    <span className="mu" style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <span className="av sa" aria-hidden="true">{a.responsable_id ? inicialesDe(resp) : '–'}</span>
-                      {a.responsable_id ? (resp?.nombre ?? 'Equipo') : 'Sin asignar'}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-            {!items.length ? <div style={{ padding: '40px 20px', textAlign: 'center' }} className="mu">No hay alertas en esta vista.</div> : null}
-            <div className="mu" style={{ padding: '12px 16px', background: '#F1F3EF' }}>Los disparos repetidos de la misma regla y figura en 24 horas se agrupan en una sola alerta.</div>
-          </div>
+      <div className="al-split">
+        <section className="al-list" aria-label="Lista de alertas">
+          {items.map((a) => {
+            const fig = a.figura_id ? cx.figuras.get(a.figura_id) : undefined;
+            const tema = !fig && a.tema_id ? cx.temas.get(a.tema_id) : undefined;
+            const esVencida = vencida(a, campana);
+            return (
+              <button
+                key={a.id}
+                type="button"
+                className={a.estado === 'Nueva' ? 'al-row is-new' : 'al-row'}
+                aria-pressed={sel?.id === a.id}
+                onClick={() => {
+                  cambiar({ alerta: a.id }, true);
+                  setFija(fija);
+                  if (window.innerWidth < 920) {
+                    window.setTimeout(() => document.querySelector('.pg-alertas .al-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+                  }
+                }}
+              >
+                <div className="al-row-l1">
+                  <StatusDot variant={SEV_DOT[a.severidad] ?? 'neutral'} label={`Severidad ${a.severidad.toLowerCase()}`} />
+                  <span className="al-row-fig">{fig ? fig.nombre : tema ? `Tema: ${tema.nombre}` : 'Sin figura'}</span>
+                  {a.tipo ? <span className="al-row-tipo">· {a.tipo}</span> : null}
+                  <span className="al-row-time">{momento(a.detectada_en, campana)}</span>
+                </div>
+                <div className="al-row-l2">
+                  <span className="al-row-title">{a.texto}</span>
+                  {a.severidad === 'Alta' ? <Badge variant="error" label="Alta" /> : null}
+                  {a.estado === 'Nueva' ? <Badge variant="warning" label="Nueva" /> : null}
+                  {esVencida ? <Badge variant="error" label="Vencida" /> : null}
+                  {a.estado !== 'Nueva' && !esVencida ? <span className="al-row-st">{a.estado}</span> : null}
+                </div>
+              </button>
+            );
+          })}
+
+          {!items.length ? (
+            <div className="al-empty">
+              <EmptyState
+                isCompact
+                title="Sin alertas en esta vista"
+                description={totalFiltros ? 'Quita un filtro para ver otras alertas.' : 'No hay alertas en este estado.'}
+                actions={totalFiltros ? <Button variant="secondary" size="sm" label="Limpiar filtros" onClick={limpiarFiltros} /> : undefined}
+              />
+            </div>
+          ) : null}
+
+          <footer className="al-list-foot">
+            <span>{plural(items.length, 'alerta', 'alertas')} · ordenadas por severidad</span>
+            <span>Repeticiones en 24 h se agrupan</span>
+          </footer>
         </section>
 
-        {sel ? (
-          <Detalle key={sel.id} alerta={sel} campana={campana} cx={cx} responsables={responsables} yo={yo} puedeEditar={puedeEditar} esCliente={esCliente}
-            alCambiar={(id) => { if (elegida !== id) cambiar({ alerta: id }, true); setFija(id); }} />
-        ) : (
-          <aside className="card c3" aria-label="Detalle de la alerta" style={{ alignItems: 'center', textAlign: 'center', padding: '48px 20px', gap: 6 }}>
-            <h2>Nada por atender</h2>
-            <p className="mu">No quedan alertas en esta vista. Cambia el filtro para ver otras.</p>
-          </aside>
-        )}
+        <section className="al-detail" aria-label="Detalle de la alerta">
+          {sel ? (
+            <Detalle
+              key={sel.id}
+              alerta={sel}
+              campana={campana}
+              cx={cx}
+              responsables={responsables}
+              yo={yo}
+              puedeEditar={puedeEditar}
+              esCliente={esCliente}
+              alCambiar={(id) => { if (elegida !== id) cambiar({ alerta: id }, true); setFija(id); }}
+            />
+          ) : (
+            <div className="al-empty">
+              <EmptyState
+                isCompact
+                title="Nada por atender"
+                description="No quedan alertas en esta vista. Cambia el filtro para ver otras."
+              />
+            </div>
+          )}
+        </section>
       </div>
     </>
   );

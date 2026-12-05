@@ -1,18 +1,21 @@
-// Alertas de una campaña: bandeja (estado, responsable, posponer, cerrar, notas, actividad) y reglas de alerta.
+// Alertas de una campaña: bandeja de triage a pantalla completa y reglas de alerta.
 // Lee alertas, alerta_actividad, reglas_alerta, notas_internas, personas, miembros_campana y el contexto (figuras, narrativas, temas, eventos).
 // Escribe alertas + alerta_actividad (cada cambio de estado), notas_internas y reglas_alerta. Pestaña en ?tab=reglas.
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { useCampana, usePagina, useRol } from '../shell/Campana';
 import { useSesion } from '../shell/Sesion';
-import { Carga, Vacio } from '../shell/Estados';
+import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useNombres, useTabla } from '../lib/hooks';
-import { fecha } from '../lib/formato';
 import type { Alerta, Evento, FiguraCampana, MiembroCampana, Narrativa, Persona, PersonaVisible, ReglaAlerta, Tema } from '../lib/tipos';
 import { Bandeja } from './alertas/Bandeja';
 import { Reglas } from './alertas/Reglas';
-import { CUMPLE, plural } from './alertas/comun';
+import { CUMPLE } from './alertas/comun';
 import type { Contexto } from './alertas/Detalle';
 import './Alertas.css';
 
@@ -26,7 +29,6 @@ export default function Alertas() {
   usePagina('Alertas');
   const campana = useCampana();
   const cid = campana.id;
-  const hoy = hoyDe(campana);
   const { puedeEditar, esCliente } = useRol();
   const { persona: yo } = useSesion();
   const [params, setParams] = useSearchParams();
@@ -62,6 +64,7 @@ export default function Alertas() {
   const internos = conYo(miembros.datos.filter((m) => m.rol !== 'Cliente').map((m) => m.persona_id));
 
   const abiertas = alertas.datos.filter(CUMPLE.Abiertas).length;
+  const altas = alertas.datos.filter((a) => CUMPLE.Abiertas(a) && a.severidad === 'Alta').length;
   const activas = reglas.datos.filter((r) => r.activa).length;
 
   const irA = (t: 'bandeja' | 'reglas', extra: Record<string, string> = {}) => {
@@ -74,34 +77,59 @@ export default function Alertas() {
   return (
     <Carga estados={[alertas, reglas, figuras, temas]}>
       <main className="page pg-alertas">
-        <div className="ph">
-          <div>
-            <h1>Alertas</h1>
-            <p className="mu">Campaña {campana.contienda ?? campana.nombre} · hoy {fecha(hoy, 'dia')} · {plural(abiertas, 'abierta', 'abiertas')}</p>
+        <header className="al-bar">
+          <div className="al-bar-left">
+            <h1 className="al-h1">Alertas</h1>
+            <span className="al-pulse">
+              <b>{abiertas}</b> {abiertas === 1 ? 'abierta' : 'abiertas'}
+              <span className="al-dot-sep">·</span>
+              {altas > 0 ? <StatusDot variant="error" label="Alertas de nivel alto" isPulsing /> : null}
+              <span className={altas > 0 ? 'al-high-txt' : undefined}>
+                <b>{altas}</b> de nivel alto
+              </span>
+            </span>
           </div>
-          {puedeEditar ? (
-            <div className="acts">
-              <button type="button" className="btn bp" onClick={() => irA('reglas', { regla: 'nueva' })}>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                Nueva regla
-              </button>
-            </div>
-          ) : null}
-        </div>
 
-        <div className="tabs" role="tablist" aria-label="Secciones de alertas">
-          <button type="button" className="tab" role="tab" aria-selected={tab === 'bandeja'} onClick={() => irA('bandeja')}>Bandeja · {abiertas}</button>
-          <button type="button" className="tab" role="tab" aria-selected={tab === 'reglas'} onClick={() => irA('reglas')}>Reglas de alerta · {plural(activas, 'activa', 'activas')}</button>
-        </div>
+          <div className="al-bar-right">
+            <SegmentedControl
+              value={tab}
+              onChange={(v) => irA(v === 'reglas' ? 'reglas' : 'bandeja')}
+              label="Secciones de alertas"
+              size="sm"
+            >
+              <SegmentedControlItem value="bandeja" label={`Bandeja · ${abiertas}`} />
+              <SegmentedControlItem value="reglas" label={`Reglas · ${activas}`} />
+            </SegmentedControl>
+
+            {puedeEditar ? (
+              <span className="wana-primary-btn">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label="Nueva regla"
+                  icon={<Icono n="mas" g={2} />}
+                  onClick={() => irA('reglas', { regla: 'nueva' })}
+                />
+              </span>
+            ) : null}
+          </div>
+        </header>
 
         {tab === 'bandeja' ? (
           alertas.datos.length ? (
             <Bandeja alertas={alertas.datos} campana={campana} cx={cx} responsables={responsables} yo={yo} puedeEditar={puedeEditar} esCliente={esCliente} />
           ) : (
-            <Vacio titulo="Todavía no hay alertas en esta campaña"
-              accion={puedeEditar ? <button type="button" className="btn bg" onClick={() => irA('reglas', { regla: 'nueva' })}><Icono n="mas" g={2} />Crear regla</button> : null}>
-              Las alertas aparecen cuando una regla detecta un cambio; la detección automática llega con la ingesta.
-            </Vacio>
+            <div className="al-empty">
+              <EmptyState
+                title="Todavía no hay alertas en esta campaña"
+                description="Las alertas aparecen cuando una regla detecta un cambio; la detección automática llega con la ingesta."
+                actions={puedeEditar ? (
+                  <span className="wana-primary-btn">
+                    <Button variant="primary" size="sm" label="Nueva regla" icon={<Icono n="mas" g={2} />} onClick={() => irA('reglas', { regla: 'nueva' })} />
+                  </span>
+                ) : undefined}
+              />
+            </div>
           )
         ) : (
           <Reglas reglas={reglas.datos} campana={campana} temas={temas.datos} figuras={figuras.datos} personas={cx.personas} internos={internos} yo={yo} puedeEditar={puedeEditar} />
