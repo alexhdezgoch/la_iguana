@@ -1,6 +1,10 @@
 // Editor de un reporte programado (o nuevo): secciones, vista previa con datos actuales, programación, destinatarios y marca.
 // Los cambios se guardan en `reportes` con "Guardar cambios"; "Guardar como plantilla" crea una fila en `reporte_plantillas`.
 import { useMemo, useState } from 'react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { Divider } from '@astryxdesign/core/Divider';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { hoyDe, useCampana, useRol } from '../../shell/Campana';
 import { useSesion } from '../../shell/Sesion';
 import { useAcciones } from '../../shell/Acciones';
@@ -97,7 +101,13 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
   if (!nuevo && !reporte) {
     return (
       <main className="page pg-reportes">
-        <div className="card vacio"><h2>Este reporte ya no existe</h2><div className="mu"><button type="button" className="lkb" onClick={volver}>Volver a reportes</button></div></div>
+        <div className="rep-empty">
+          <EmptyState
+            title="Este reporte ya no existe"
+            description="Puede que se haya eliminado."
+            actions={<Button variant="secondary" size="sm" label="Volver a reportes" onClick={volver} />}
+          />
+        </div>
       </main>
     );
   }
@@ -190,47 +200,86 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
 
   return (
     <main className="page pg-reportes">
-      <div className="ph">
-        <div>
-          <button type="button" className="lkb" onClick={volver} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start' }}>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>Volver a reportes
-          </button>
-          <h1>{form.nombre || 'Reporte sin título'}</h1>
-          <p className="mu">{form.tipo} · {pags.length} {pags.length === 1 ? 'página' : 'páginas'}{nuevo ? ' · sin guardar' : sucio ? ' · cambios sin guardar' : ''}</p>
+      <header className="rep-bar">
+        <div className="rep-bar-left">
+          <Button
+            variant="ghost"
+            size="sm"
+            label="Reportes"
+            icon={<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>}
+            onClick={volver}
+          />
+          <span className="rep-dot-sep">/</span>
+          <h1 className="rep-h1">{form.nombre || 'Reporte sin título'}</h1>
+          <span className="rep-pulse">
+            {form.tipo}
+            <span className="rep-dot-sep">·</span>
+            {pags.length} {pags.length === 1 ? 'página' : 'páginas'}
+          </span>
+          {nuevo || sucio ? <Badge variant="info" label="Sin guardar" /> : null}
         </div>
-        <div className="acts" style={{ alignItems: 'center' }}>
-          <button type="button" className="btn bg" onClick={pdf} disabled={!contenido || !pags.length}>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>Descargar PDF
-          </button>
-          {!ro && reporte ? (
-            <button type="button" className="btn bg" disabled={sucio || !!ocupado} title={sucio ? 'Guarda los cambios antes de enviar' : undefined} onClick={() => enviarAhora(reporte)}>
-              {ocupado === `env-${reporte.id}` ? 'Poniendo en cola…' : 'Poner en cola'}
-            </button>
-          ) : null}
-          {!ro ? <button type="button" className="btn bp" disabled={guardando || (!nuevo && !sucio)} onClick={guardar}>{guardando ? 'Guardando…' : nuevo ? 'Crear reporte' : 'Guardar cambios'}</button> : null}
-        </div>
-      </div>
 
-      <div className="row fade">
-        <section className="card" style={{ flex: '1 1 200px', minWidth: 0, gap: 10 }}>
-          <div className="ch"><h2>Secciones del reporte</h2><span className="mu">{activas.length} de {form.secciones.length}</span></div>
-          <div className="list">
+        <div className="rep-bar-right">
+          <Button
+            variant="secondary"
+            size="sm"
+            label="Descargar PDF"
+            icon={<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>}
+            isDisabled={!contenido || !pags.length}
+            onClick={pdf}
+          />
+          {!ro && reporte ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              label={ocupado === `env-${reporte.id}` ? 'Poniendo en cola…' : 'Poner en cola'}
+              isDisabled={sucio || !!ocupado}
+              onClick={() => enviarAhora(reporte)}
+            />
+          ) : null}
+          {!ro ? (
+            <span className="wana-primary-btn">
+              <Button
+                variant="primary"
+                size="sm"
+                label={guardando ? 'Guardando…' : nuevo ? 'Crear reporte' : 'Guardar cambios'}
+                isDisabled={guardando || (!nuevo && !sucio)}
+                onClick={guardar}
+              />
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="rep-editor-grid">
+        <aside className="rep-pane rep-pane-left" aria-label="Secciones del reporte">
+          <div className="rep-pane-head">
+            <h2 className="rep-pane-title">Secciones del reporte</h2>
+            <span className="rep-sec-sub">{activas.length} de {form.secciones.length}</span>
+          </div>
+          <div className="rep-pane-list">
             {form.secciones.map((s, i) => {
               const on = s.activa !== false;
               return (
-                <div className="li" key={s.id} style={{ padding: '8px 0', gap: 10 }}>
-                  <button type="button" className="tg" aria-pressed={on} aria-label={(on ? 'Quitar ' : 'Incluir ') + s.titulo} disabled={ro}
-                    onClick={() => cambiar({ secciones: form.secciones.map((x, j) => (j === i ? { ...x, activa: !on } : x)) })} />
+                <div className="rep-pane-item" key={s.id}>
+                  <button
+                    type="button"
+                    className="tg"
+                    aria-pressed={on}
+                    aria-label={(on ? 'Quitar ' : 'Incluir ') + s.titulo}
+                    disabled={ro}
+                    onClick={() => cambiar({ secciones: form.secciones.map((x, j) => (j === i ? { ...x, activa: !on } : x)) })}
+                  />
                   <span className={on ? 'sm' : 'sm off'} style={{ flex: 1, minWidth: 0 }}>{s.titulo}</span>
-                  {s.ia ? <span className="chip warn" title="Texto de análisis, revisar">IA</span> : null}
+                  {s.ia ? <span className="rep-tpl-tag" title="Texto de análisis, revisar">IA</span> : null}
                 </div>
               );
             })}
           </div>
-          <p className="mu">Apagar una sección la quita de la vista previa, del PDF y del envío.</p>
-        </section>
+          <p className="rep-cell-sub" style={{ margin: 0 }}>Apagar una sección la quita de la vista previa, del PDF y del envío.</p>
+        </aside>
 
-        <section className="card pv" aria-label="Vista previa del reporte" style={{ flex: '3 1 400px', minWidth: 0 }}>
+        <section className="rep-pv" aria-label="Vista previa del reporte">
           {datos.error ? <p className="mu" style={{ padding: '40px 0' }}>No se pudo armar la vista previa: {datos.error}</p>
             : !contenido ? <p className="mu" style={{ padding: '40px 0' }}>Armando la vista previa…</p>
               : pags.length ? <Documento contenido={contenido} marca={marca} pie={pie} />
@@ -238,17 +287,22 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
           <p className="mu" style={{ textAlign: 'center', maxWidth: 560 }}>Así lo recibe el destinatario, con los datos de hoy. Las notas internas, la bitácora de alertas y los aprendizajes no marcados como publicables nunca se exportan.</p>
         </section>
 
-        <div className="col" style={{ flex: '1 1 280px', minWidth: 0 }}>
-          <section className="card">
-            <h2>Configuración</h2>
-            <div className="fld"><label htmlFor="rep-nombre" className="kl">Nombre</label><input id="rep-nombre" className="ta" type="text" value={form.nombre} disabled={ro} onChange={(e) => cambiar({ nombre: e.target.value })} /></div>
-            <div className="fld"><span className="kl">Tipo</span>
+        <aside className="rep-pane rep-pane-right" aria-label="Configuración del reporte">
+          <div className="rep-pane-sec">
+            <h2 className="rep-pane-title">Configuración</h2>
+            <div className="fld">
+              <label htmlFor="rep-nombre" className="kl">Nombre</label>
+              <input id="rep-nombre" className="ta" type="text" value={form.nombre} disabled={ro} onChange={(e) => cambiar({ nombre: e.target.value })} />
+            </div>
+            <div className="fld">
+              <span className="kl">Tipo</span>
               <div className="seg" role="group" aria-label="Tipo de reporte">
                 {TIPOS_REPORTE.map((t) => <button key={t} type="button" className="pill" aria-pressed={form.tipo === t} disabled={ro} onClick={() => form.tipo !== t && cambiarTipo(t)}>{ETIQ_TIPO[t]}</button>)}
               </div>
             </div>
             {form.tipo === 'Post-evento' ? (
-              <div className="fld"><label htmlFor="rep-evento" className="kl">Evento cubierto</label>
+              <div className="fld">
+                <label htmlFor="rep-evento" className="kl">Evento cubierto</label>
                 <select id="rep-evento" className="sel" value={form.evento_id ?? ''} disabled={ro} onChange={(e) => cambiar({ evento_id: e.target.value || null })}>
                   <option value="">El último evento ocurrido{eventoPorDefecto(eventos, hoy) ? ` (${eventoPorDefecto(eventos, hoy)!.nombre})` : ''}</option>
                   {eventos.filter((e) => e.fecha_inicio && e.fecha_inicio <= hoy).map((e) => <option key={e.id} value={e.id}>{e.nombre} · {fecha(e.fecha_inicio, 'corto')}</option>)}
@@ -256,7 +310,8 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
               </div>
             ) : null}
             <div className="fld"><span className="kl">Periodo y figuras</span><span className="sm">{periodoTexto}</span></div>
-            <div className="fld"><span className="kl">Programación</span>
+            <div className="fld">
+              <span className="kl">Programación</span>
               <div className="seg" role="group" aria-label="Frecuencia de envío">
                 {FRECUENCIAS.map((f) => <button key={f} type="button" className="pill" aria-pressed={form.frecuencia === f} disabled={ro} onClick={() => cambiar({ frecuencia: f, hora: form.hora || (f === 'Diario' || f === 'Semanal' ? '07:00' : '') })}>{ETIQ_FREC[f]}</button>)}
               </div>
@@ -270,59 +325,73 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
                   <input className="sel" type="time" aria-label="Hora de envío" value={form.hora} disabled={ro} onChange={(e) => cambiar({ hora: e.target.value })} />
                 </div>
               ) : null}
-              <span className="mu">{textoProgramacion(form.frecuencia, form.hora, form.dia)} Hora de {zona.split('/').pop()?.replace(/_/g, ' ')}.</span>
+              <span className="rep-cell-sub">{textoProgramacion(form.frecuencia, form.hora, form.dia)} Hora de {zona.split('/').pop()?.replace(/_/g, ' ')}.</span>
             </div>
             {anaSec ? (
               <div className="fld">
                 <label htmlFor="rep-texto" className="kl">Texto de análisis · {anaSec.titulo}</label>
                 <textarea id="rep-texto" className="ta" rows={4} value={form.texto_analisis} disabled={ro} placeholder="Escribe el análisis que acompaña al reporte." onChange={(e) => cambiar({ texto_analisis: e.target.value })} />
-                <span className="mu">{form.texto_analisis && form.texto_analisis === textoPrevio(previo, form.seccion_analisis) ? 'Borrador IA del último reporte, revisar. ' : ''}Lo que edites aquí cambia en la vista previa.</span>
+                <span className="rep-cell-sub">{form.texto_analisis && form.texto_analisis === textoPrevio(previo, form.seccion_analisis) ? 'Borrador IA del último reporte, revisar. ' : ''}Lo que edites aquí cambia en la vista previa.</span>
               </div>
             ) : null}
-          </section>
+          </div>
 
-          <section className="card">
-            <div className="ch"><h2>Destinatarios</h2><span className="mu">{totalDest} {totalDest === 1 ? 'persona' : 'personas'}</span></div>
+          <Divider />
+
+          <div className="rep-pane-sec">
+            <div className="rep-pane-head">
+              <h2 className="rep-pane-title">Destinatarios</h2>
+              <span className="rep-sec-sub">{totalDest} {totalDest === 1 ? 'persona' : 'personas'}</span>
+            </div>
             {form.destinatarios.length ? (
-              <div className="list">
+              <div className="rep-pane-list">
                 {form.destinatarios.map((d, i) => {
                   const n = nombreDest(d, listas, personas);
                   return (
-                    <div className="li" key={(d.lista ?? d.persona_id ?? d.email ?? '') + i} style={{ flexWrap: 'wrap', gap: '6px 10px', padding: '8px 0' }}>
-                      <div className="gr" style={{ flex: '1 1 120px' }}><span className="sm b">{n.nombre}</span><span className="mu">{n.quien}</span></div>
-                      <button type="button" className="chip ring fmt" disabled={ro} onClick={() => ciclar(i)} title="Cambiar formato">{d.formato ?? FORMATOS_DEST[0]}</button>
+                    <div className="rep-pane-item" key={(d.lista ?? d.persona_id ?? d.email ?? '') + i} style={{ flexWrap: 'wrap', gap: '6px 8px' }}>
+                      <div className="gr" style={{ flex: '1 1 110px' }}><span className="sm b">{n.nombre}</span><span className="rep-cell-sub">{n.quien}</span></div>
+                      <button type="button" className="fmt" disabled={ro} onClick={() => ciclar(i)} title="Cambiar formato">{d.formato ?? FORMATOS_DEST[0]}</button>
                       {!ro ? <button type="button" className="lkb" aria-label={`Quitar ${n.nombre}`} onClick={() => cambiar({ destinatarios: form.destinatarios.filter((_, j) => j !== i) })}>Quitar</button> : null}
                     </div>
                   );
                 })}
               </div>
-            ) : <p className="mu">Sin destinatarios todavía.</p>}
+            ) : <p className="rep-cell-sub" style={{ margin: 0 }}>Sin destinatarios todavía.</p>}
             {!ro && opcionesDest.length ? (
               <select className="sel" aria-label="Agregar destinatario" value="" onChange={(e) => agregar(e.target.value)}>
                 <option value="">Agregar destinatario…</option>
                 {opcionesDest.map((o) => <option key={o.v} value={o.v}>{o.t}</option>)}
               </select>
             ) : null}
-            <p className="mu">Toca el formato para cambiarlo: correo con PDF, enlace con acceso o resumen por WhatsApp. El envío por correo y por WhatsApp todavía no está conectado: el formato queda guardado para cuando lo esté.</p>
-          </section>
+            <p className="rep-cell-sub" style={{ margin: 0 }}>Toca el formato para cambiarlo: correo con PDF, enlace con acceso o resumen por WhatsApp. El envío por correo y por WhatsApp todavía no está conectado: el formato queda guardado para cuando lo esté.</p>
+          </div>
 
-          <section className="card">
-            <h2>Marca y pie</h2>
-            <div className="fld"><span className="kl">Logo y portada</span>
+          <Divider />
+
+          <div className="rep-pane-sec">
+            <h2 className="rep-pane-title">Marca y pie</h2>
+            <div className="fld">
+              <span className="kl">Logo y portada</span>
               <div className="seg" role="group" aria-label="Marca del reporte">
                 {(['Consultora', 'Cliente'] as const).map((m) => <button key={m} type="button" className="pill" aria-pressed={form.marca === m} disabled={ro} onClick={() => cambiar({ marca: m })}>{m}</button>)}
               </div>
             </div>
-            <div className="li" style={{ padding: 0, border: 0, gap: 10 }}><button type="button" className="tg" aria-pressed={form.confidencial} aria-label='Pie "Confidencial"' disabled={ro} onClick={() => cambiar({ confidencial: !form.confidencial })} /><span className="sm">Pie "Confidencial"</span></div>
-            <div className="li" style={{ padding: 0, border: 0, gap: 10 }}><button type="button" className="tg" aria-pressed={form.requiere_aprobacion} aria-label="Requiere aprobación" disabled={ro} onClick={() => cambiar({ requiere_aprobacion: !form.requiere_aprobacion })} /><span className="sm">Requiere aprobación antes de enviar</span></div>
+            <div className="rep-pane-item" style={{ padding: '4px 0', borderBottom: 0 }}>
+              <button type="button" className="tg" aria-pressed={form.confidencial} aria-label='Pie "Confidencial"' disabled={ro} onClick={() => cambiar({ confidencial: !form.confidencial })} />
+              <span className="sm">Pie "Confidencial"</span>
+            </div>
+            <div className="rep-pane-item" style={{ padding: '4px 0', borderBottom: 0 }}>
+              <button type="button" className="tg" aria-pressed={form.requiere_aprobacion} aria-label="Requiere aprobación" disabled={ro} onClick={() => cambiar({ requiere_aprobacion: !form.requiere_aprobacion })} />
+              <span className="sm">Requiere aprobación antes de enviar</span>
+            </div>
             {!ro ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 4 }}>
-                <button type="button" className="btn bg" disabled={plantillaGuardada || !activas.length} onClick={comoPlantilla}>Guardar como plantilla</button>
-                {plantillaGuardada ? <span className="mu fade" role="status">Guardada en Plantillas</span> : null}
+                <Button variant="secondary" size="sm" label="Guardar como plantilla" isDisabled={plantillaGuardada || !activas.length} onClick={comoPlantilla} />
+                {plantillaGuardada ? <span className="rep-cell-sub" role="status">Guardada en Plantillas</span> : null}
               </div>
             ) : null}
-          </section>
-        </div>
+          </div>
+        </aside>
       </div>
     </main>
   );

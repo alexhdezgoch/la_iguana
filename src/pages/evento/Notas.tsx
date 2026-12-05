@@ -1,5 +1,7 @@
 // Balance (eventos.veredicto), aprendizajes (eventos.aprendizajes) y notas del equipo (notas_internas, el rol Cliente no las ve).
 import { useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
+import { TextArea } from '@astryxdesign/core/TextArea';
 import { db } from '../../lib/db';
 import { useTabla } from '../../lib/hooks';
 import { cuando } from '../../lib/formato';
@@ -11,22 +13,58 @@ import type { Evento, NotaInterna, PersonaVisible } from '../../lib/tipos';
 import { errorTexto } from './util';
 
 /** Campo de texto largo que se guarda en una columna de eventos. */
-function Editor({ valor, etiqueta, placeholder, guardar, cerrar }: { valor: string; etiqueta: string; placeholder: string; guardar: (v: string) => Promise<void>; cerrar: () => void }) {
+function Editor({
+  valor,
+  etiqueta,
+  placeholder,
+  guardar,
+  cerrar,
+}: {
+  valor: string;
+  etiqueta: string;
+  placeholder: string;
+  guardar: (v: string) => Promise<void>;
+  cerrar: () => void;
+}) {
   const [texto, setTexto] = useState(valor);
   const [ocupado, setOcupado] = useState(false);
+
   return (
     <form
-      className="ev-form fade"
+      className="evd-form"
       onSubmit={async (e) => {
         e.preventDefault();
         setOcupado(true);
-        try { await guardar(texto.trim()); cerrar(); } catch { /* el aviso ya se mostró */ } finally { setOcupado(false); }
+        try {
+          await guardar(texto.trim());
+          cerrar();
+        } catch {
+          /* el aviso ya se mostró */
+        } finally {
+          setOcupado(false);
+        }
       }}
     >
-      <textarea className="ta" rows={3} aria-label={etiqueta} placeholder={placeholder} value={texto} onChange={(e) => setTexto(e.target.value)} autoFocus />
-      <div className="acts">
-        <button type="submit" className="btn bp" disabled={ocupado || texto.trim() === valor.trim()}>Guardar</button>
-        <button type="button" className="btn bg" onClick={cerrar}>Cancelar</button>
+      <TextArea
+        size="sm"
+        label={etiqueta}
+        isLabelHidden
+        rows={3}
+        placeholder={placeholder}
+        value={texto}
+        onChange={(v) => setTexto(v)}
+      />
+      <div className="evd-form-acts">
+        <span className="wana-primary-btn">
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            label="Guardar"
+            isDisabled={ocupado || texto.trim() === valor.trim()}
+          />
+        </span>
+        <Button type="button" variant="secondary" size="sm" label="Cancelar" onClick={cerrar} />
       </div>
     </form>
   );
@@ -48,47 +86,113 @@ function useGuardarEvento(evento: Evento) {
 export function Balance({ evento, puedeEditar }: { evento: Evento; puedeEditar: boolean }) {
   const [abierto, setAbierto] = useState(false);
   const guardar = useGuardarEvento(evento);
+
   const editor = abierto ? (
-    <Editor valor={evento.veredicto ?? ''} etiqueta="Balance del evento" placeholder="En una o dos frases: quién ganó la conversación y qué mensaje aterrizó"
-      guardar={(v) => guardar({ veredicto: v || null }, v ? 'Balance guardado' : 'Balance borrado')} cerrar={() => setAbierto(false)} />
+    <Editor
+      valor={evento.veredicto ?? ''}
+      etiqueta="Balance del evento"
+      placeholder="En una o dos frases: quién ganó la conversación y qué mensaje aterrizó"
+      guardar={(v) => guardar({ veredicto: v || null }, v ? 'Balance guardado' : 'Balance borrado')}
+      cerrar={() => setAbierto(false)}
+    />
   ) : null;
 
   if (evento.veredicto && !abierto) {
     return (
-      <section className="card ev-balance">
-        <div className="ch"><span className="ev-bl">Balance{evento.estado === 'En análisis' ? ' preliminar' : ''}</span>
-          {puedeEditar ? <button type="button" className="enlace-btn ev-bl-btn" onClick={() => setAbierto(true)}>Editar</button> : null}
+      <section className="evd-balance-band">
+        <div className="evd-balance-head">
+          <span className="evd-balance-kicker">
+            Balance{evento.estado === 'En análisis' ? ' preliminar' : ''}
+          </span>
+          {puedeEditar ? (
+            <button type="button" className="evd-text-btn" onClick={() => setAbierto(true)}>
+              Editar
+            </button>
+          ) : null}
         </div>
-        <p className="ev-bt">{evento.veredicto}</p>
+        <p className="evd-balance-text">{evento.veredicto}</p>
       </section>
     );
   }
+
   return (
-    <section className="card" style={{ gap: 8 }}>
-      <div className="ch"><h2>Balance</h2>
-        {puedeEditar && !abierto && evento.estado !== 'En curso' ? <button type="button" className="btn bg" onClick={() => setAbierto(true)}>Escribir balance</button> : null}
+    <section className="evd-sec">
+      <div className="evd-sec-head">
+        <div className="evd-sec-title">
+          <h2>Balance</h2>
+        </div>
+        {puedeEditar && !abierto && evento.estado !== 'En curso' ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            label="Escribir balance"
+            onClick={() => setAbierto(true)}
+          />
+        ) : null}
       </div>
-      {editor ?? <span className="mu">{evento.estado === 'En curso' ? 'El evento sigue en curso. El balance se escribe al terminar.' : 'Todavía no hay balance del equipo para este evento.'}</span>}
+      <div className="evd-sec-body">
+        {editor ?? (
+          <span className="evd-item-meta">
+            {evento.estado === 'En curso'
+              ? 'El evento sigue en curso. El balance se escribe al terminar.'
+              : 'Todavía no hay balance del equipo para este evento.'}
+          </span>
+        )}
+      </div>
     </section>
   );
 }
 
-export function Aprendizajes({ evento, puedeEditar, proximo }: { evento: Evento; puedeEditar: boolean; proximo: string | null }) {
+export function Aprendizajes({
+  evento,
+  puedeEditar,
+  proximo,
+}: {
+  evento: Evento;
+  puedeEditar: boolean;
+  proximo: string | null;
+}) {
   const [abierto, setAbierto] = useState(false);
   const guardar = useGuardarEvento(evento);
   const hay = !!evento.aprendizajes;
+
   return (
-    <section className="card ev-aprend">
-      <div className="gr" style={{ flex: '1 1 320px' }}>
-        <h2>Aprendizajes</h2>
-        {hay && !abierto ? <p className="ev-pre">{evento.aprendizajes}</p> : null}
-        <span className="mu">{hay ? 'Alimentan el reporte post-evento.' : 'Aún no hay aprendizajes. Lo que se escriba aquí alimenta el reporte post-evento.'}</span>
-        {abierto ? (
-          <Editor valor={evento.aprendizajes ?? ''} etiqueta="Aprendizajes del evento" placeholder={`Qué funcionó, qué no y qué cambiamos${proximo ? ` para ${proximo}` : ''}`}
-            guardar={(v) => guardar({ aprendizajes: v || null }, v ? 'Aprendizajes guardados' : 'Aprendizajes borrados')} cerrar={() => setAbierto(false)} />
+    <section className="evd-sec">
+      <div className="evd-sec-head">
+        <div className="evd-sec-title">
+          <h2>Aprendizajes</h2>
+          <span className="evd-count">
+            {hay ? 'Alimentan el reporte post-evento' : 'Sin registrar'}
+          </span>
+        </div>
+        {puedeEditar && !abierto ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            label={hay ? 'Editar' : 'Añadir aprendizajes'}
+            onClick={() => setAbierto(true)}
+          />
         ) : null}
       </div>
-      {puedeEditar && !abierto ? <button type="button" className="btn bg" onClick={() => setAbierto(true)}>{hay ? 'Editar' : 'Añadir aprendizajes'}</button> : null}
+      <div className="evd-sec-body">
+        {abierto ? (
+          <Editor
+            valor={evento.aprendizajes ?? ''}
+            etiqueta="Aprendizajes del evento"
+            placeholder={`Qué funcionó, qué no y qué cambiamos${proximo ? ` para ${proximo}` : ''}`}
+            guardar={(v) =>
+              guardar({ aprendizajes: v || null }, v ? 'Aprendizajes guardados' : 'Aprendizajes borrados')
+            }
+            cerrar={() => setAbierto(false)}
+          />
+        ) : hay ? (
+          <p className="evd-pre">{evento.aprendizajes}</p>
+        ) : (
+          <span className="evd-item-meta">
+            Aún no hay aprendizajes. Lo que se escriba aquí alimenta el reporte post-evento.
+          </span>
+        )}
+      </div>
     </section>
   );
 }
@@ -102,10 +206,17 @@ export function NotasEquipo({ evento, puedeEditar }: { evento: Evento; puedeEdit
   const [texto, setTexto] = useState('');
   const [abierto, setAbierto] = useState(false);
   const [ocupado, setOcupado] = useState(false);
-  const notas = useTabla<NotaInterna>('notas_internas', { eq: { campana_id: campana.id, entidad: 'evento', entidad_id: evento.id }, orden: [['creada_en', 'desc']] }, !esCliente);
-  const [borrando, setBorrando] = useState<string | null>(null); // id de la nota por confirmar
+  const [borrando, setBorrando] = useState<string | null>(null);
+
+  const notas = useTabla<NotaInterna>(
+    'notas_internas',
+    { eq: { campana_id: campana.id, entidad: 'evento', entidad_id: evento.id }, orden: [['creada_en', 'desc']] },
+    !esCliente,
+  );
   const personas = useTabla<PersonaVisible>('v_personas_campana', {}, !esCliente);
+
   if (esCliente) return null;
+
   const nombre = (id: string | null) => personas.datos.find((p) => p.id === id)?.nombre_corto ?? 'Equipo';
 
   async function crear(e: React.FormEvent) {
@@ -113,47 +224,118 @@ export function NotasEquipo({ evento, puedeEditar }: { evento: Evento; puedeEdit
     if (!texto.trim()) return;
     setOcupado(true);
     try {
-      await db.crear<NotaInterna>('notas_internas', { campana_id: campana.id, entidad: 'evento', entidad_id: evento.id, texto: texto.trim(), autor_id: persona?.id ?? null });
+      await db.crear<NotaInterna>('notas_internas', {
+        campana_id: campana.id,
+        entidad: 'evento',
+        entidad_id: evento.id,
+        texto: texto.trim(),
+        autor_id: persona?.id ?? null,
+      });
       aviso('Nota guardada. Solo la ve el equipo.');
-      setTexto(''); setAbierto(false);
-    } catch (err) { aviso(errorTexto(err)); } finally { setOcupado(false); }
+      setTexto('');
+      setAbierto(false);
+    } catch (err) {
+      aviso(errorTexto(err));
+    } finally {
+      setOcupado(false);
+    }
   }
+
   async function borrar(n: NotaInterna) {
     setBorrando(null);
-    try { await db.borrar('notas_internas', n.id); aviso('Nota borrada'); } catch (err) { aviso(errorTexto(err)); }
+    try {
+      await db.borrar('notas_internas', n.id);
+      aviso('Nota borrada');
+    } catch (err) {
+      aviso(errorTexto(err));
+    }
   }
 
   return (
-    <section className="card">
-      <div className="ch">
-        <h2>Notas del equipo</h2>
-        {puedeEditar && !abierto ? <button type="button" className="btn bg" onClick={() => setAbierto(true)}>Añadir nota</button> : null}
+    <section className="evd-sec evd-sec-tint">
+      <div className="evd-sec-head">
+        <div className="evd-sec-title">
+          <h2>Notas del equipo</h2>
+          <span className="evd-count">Solo internas · no se exportan al cliente</span>
+        </div>
+        {puedeEditar && !abierto ? (
+          <Button variant="secondary" size="sm" label="Añadir nota" onClick={() => setAbierto(true)} />
+        ) : null}
       </div>
-      <span className="mu">Solo las ve el equipo. No salen en exportaciones al cliente.</span>
+
       {abierto ? (
-        <form className="ev-form fade" onSubmit={crear}>
-          <textarea className="ta" rows={3} aria-label="Nota del equipo" placeholder="Contexto, pendientes o dudas sobre este evento" value={texto} onChange={(e) => setTexto(e.target.value)} autoFocus />
-          <div className="acts">
-            <button type="submit" className="btn bp" disabled={ocupado || !texto.trim()}>Guardar nota</button>
-            <button type="button" className="btn bg" onClick={() => { setAbierto(false); setTexto(''); }}>Cancelar</button>
-          </div>
-        </form>
+        <div className="evd-form-band">
+          <form className="evd-form" onSubmit={crear}>
+            <TextArea
+              size="sm"
+              label="Nota del equipo"
+              isLabelHidden
+              rows={3}
+              placeholder="Contexto, pendientes o dudas sobre este evento"
+              value={texto}
+              onChange={(v) => setTexto(v)}
+            />
+            <div className="evd-form-acts">
+              <span className="wana-primary-btn">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  label="Guardar nota"
+                  isDisabled={ocupado || !texto.trim()}
+                />
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                label="Cancelar"
+                onClick={() => {
+                  setAbierto(false);
+                  setTexto('');
+                }}
+              />
+            </div>
+          </form>
+        </div>
       ) : null}
-      {notas.error ? <p className="mu">{notas.error}</p> : notas.datos.length ? (
-        <div className="list">
+
+      {notas.error ? (
+        <div className="evd-sec-body">
+          <span className="evd-item-meta">{notas.error}</span>
+        </div>
+      ) : notas.datos.length ? (
+        <div className="evd-rows">
           {notas.datos.map((n) => (
-            <div className="li" key={n.id} style={{ alignItems: 'flex-start' }}>
-              <div className="gr">
-                <span className="ev-pre">{n.texto}</span>
-                <span className="mu">{nombre(n.autor_id)} · {cuando(n.creada_en, hoy, campana.zona_horaria)}</span>
+            <div className="evd-item-row" key={n.id}>
+              <div className="evd-item-main">
+                <span className="evd-pre">{n.texto}</span>
+                <span className="evd-item-meta">
+                  {nombre(n.autor_id)} · {cuando(n.creada_en, hoy, campana.zona_horaria)}
+                </span>
               </div>
-              {puedeEditar && n.autor_id === persona?.id ? (borrando === n.id
-                ? <Confirmar pregunta="¿Borrar esta nota?" si="Sí, borrar" alConfirmar={() => borrar(n)} alCancelar={() => setBorrando(null)} />
-                : <button type="button" className="enlace-btn" onClick={() => setBorrando(n.id)}>Borrar</button>) : null}
+              {puedeEditar && n.autor_id === persona?.id ? (
+                borrando === n.id ? (
+                  <Confirmar
+                    pregunta="¿Borrar esta nota?"
+                    si="Sí, borrar"
+                    alConfirmar={() => borrar(n)}
+                    alCancelar={() => setBorrando(null)}
+                  />
+                ) : (
+                  <button type="button" className="evd-text-btn" onClick={() => setBorrando(n.id)}>
+                    Borrar
+                  </button>
+                )
+              ) : null}
             </div>
           ))}
         </div>
-      ) : !abierto ? <p className="sm">Aún no hay notas del equipo.</p> : null}
+      ) : !abierto ? (
+        <div className="evd-sec-body">
+          <span className="evd-item-meta">Aún no hay notas del equipo.</span>
+        </div>
+      ) : null}
     </section>
   );
 }

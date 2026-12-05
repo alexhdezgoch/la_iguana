@@ -1,4 +1,5 @@
 // Tipos y derivados propios de la ficha de evento. Nada de datos aquí: solo forma de `eventos.resultados` y textos de interfaz.
+import type { StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import { diasEntre } from '../../lib/formato';
 import type { Evento, EstadoEvento, Relacion } from '../../lib/tipos';
 
@@ -11,6 +12,7 @@ export interface Resultados {
   hashtags?: Array<{ hashtag: string; menciones?: number | null; lado?: string | null; nota?: string | null }>;
   publicaciones?: Array<{ titulo: string; canal?: string | null; origen?: string | null; metrica?: string | null; valor?: number | null }>;
 }
+
 export function resultadosDe(e: Evento): Resultados {
   return (e.resultados ?? {}) as Resultados;
 }
@@ -18,9 +20,26 @@ export function resultadosDe(e: Evento): Resultados {
 export const TABS = [
   ['ficha', 'Ficha'],
   ['participantes', 'Participantes'],
+  ['conversacion', 'Conversación'],
   ['resultados', 'Resultados'],
 ] as const;
 export type Tab = (typeof TABS)[number][0];
+
+export const ESTADO_DOT: Record<EstadoEvento, StatusDotVariant> = {
+  'En curso': 'success',
+  'En análisis': 'warning',
+  Programado: 'accent',
+  Borrador: 'neutral',
+  Cerrado: 'neutral',
+  Cancelado: 'error',
+};
+
+export const REL_DOT: Record<Relacion, StatusDotVariant> = {
+  Propia: 'success',
+  Aliada: 'accent',
+  Rival: 'warning',
+  'A observar': 'neutral',
+};
 
 /** Estados en los que ya hay (o puede haber) medición. */
 export function midiendo(estado: EstadoEvento): boolean {
@@ -36,6 +55,7 @@ export const SIGUIENTE: Record<EstadoEvento, [EstadoEvento, string] | null> = {
   Cerrado: ['En análisis', 'Reabrir análisis'],
   Cancelado: ['Programado', 'Reprogramar'],
 };
+
 /** Lo que se guarda en nota_estado al pasar a cada estado (el listado de eventos lo muestra). */
 export function notaPara(estado: EstadoEvento, actual: string | null): string | null {
   switch (estado) {
@@ -69,7 +89,12 @@ export function diaDe(e: Evento, hoy: string): { dia: number; dias: number } | n
 
 export const COLOR_REL: Record<Relacion, string> = { Propia: '#285A32', Aliada: '#3A76C4', Rival: '#D07A2D', 'A observar': '#8A928C' };
 export const COLOR_LADO: Record<string, string> = { propio: '#285A32', rival: '#D07A2D', neutral: '#454E48' };
-export const ESTADO_MENSAJE: Record<string, string> = { 'Aterrizó': 'chip fav', Parcial: 'chip warn', 'No aterrizó': 'chip unf', 'Sin mensaje': 'chip watch' };
+export const ESTADO_MENSAJE_DOT: Record<string, StatusDotVariant> = {
+  'Aterrizó': 'success',
+  Parcial: 'warning',
+  'No aterrizó': 'error',
+  'Sin mensaje': 'neutral',
+};
 export const ROLES = ['Protagonista', 'Oradora/or', 'Invitada/o', 'Adversaria/o', 'Moderadora/or'];
 
 /** Horas de medición antes y después: extra.ventana_antes_horas / ventana_despues_horas si existen, si no ventana_horas a cada lado. */
@@ -77,6 +102,7 @@ export function ventanasDe(e: Evento): { antes: number; despues: number } {
   const n = (v: unknown) => (typeof v === 'number' && v > 0 ? v : typeof v === 'string' && Number(v) > 0 ? Number(v) : null);
   return { antes: n(e.extra?.ventana_antes_horas) ?? e.ventana_horas, despues: n(e.extra?.ventana_despues_horas) ?? e.ventana_horas };
 }
+
 /** "72 horas antes y después" · "24 horas antes y 48 horas después". */
 export function ventanaTexto(e: Evento): string {
   const { antes, despues } = ventanasDe(e);

@@ -1,18 +1,24 @@
-// Ficha de una figura en la campaña: cabecera, cifras del corte de 30 días y pestañas (en la URL, ?pestana=).
+// Ficha de una figura en la campaña: cabecera editorial, tira de telemetría y pestañas (en la URL, ?pestana=).
 // Lee v_figuras_campana, series_diarias, narrativas, tema_figuras, temas, eventos, evento_participantes,
 // mencion_figuras, menciones y notas_internas. Escribe campana_figuras.relacion y notas_internas.
 // Funciona con cualquier figura de la campaña: lo que no tiene datos muestra un estado vacío.
 import { useMemo, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
-import { Carga, Vacio } from '../shell/Estados';
+import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useAcciones } from '../shell/Acciones';
 import { useNombres, useTabla } from '../lib/hooks';
 import { db } from '../lib/db';
-import { REL, compacto, corto, fecha, iniciales, neto, num, pct } from '../lib/formato';
+import { REL, compacto, corto, iniciales, neto, num, pct } from '../lib/formato';
 import type { CampanaFigura, Evento, EventoParticipante, FiguraCampana, Mencion, MencionFigura, Narrativa, Relacion, SerieDiaria, Tema, TemaFigura } from '../lib/tipos';
-import { cargoDe, narrativasDe, responsableDe, type EventoFigura } from './figura/comun';
+import { REL_DOT, cargoDe, narrativasDe, responsableDe, riesgoDot, type EventoFigura } from './figura/comun';
 import { Comparacion } from './figura/Comparacion';
 import { Notas } from './figura/Notas';
 import { Audiencia, Cobertura, Conversacion, ListaEventos, ListaNarrativas, Publicaciones, Sentimiento, TemasNarrativas } from './figura/Pestanas';
@@ -30,13 +36,11 @@ const PESTANAS = [
 type Pestana = typeof PESTANAS[number]['id'];
 
 /** Relaciones que se pueden asignar desde la ficha. "Propia" la fija la campaña (campanas.figura_propia_id). */
-/** Clase de la cifra grande: sin dato se ve atenuada. */
-const kvs = (v: number | null | undefined) => (v == null ? 'kv s fg-sd' : 'kv s');
-
 const RELACIONES_EDITABLES: Relacion[] = ['Aliada', 'Rival', 'A observar'];
 
 export default function Figura() {
   const { figuraId = '' } = useParams();
+  const navigate = useNavigate();
   const campana = useCampana();
   const cid = campana.id;
   const hoy = hoyDe(campana);
@@ -55,7 +59,7 @@ export default function Figura() {
   const temas = useTabla<Tema>('temas', { eq: { campana_id: cid }, orden: 'orden' });
   const eventos = useTabla<Evento>('eventos', { eq: { campana_id: cid }, orden: [['fecha_inicio', 'desc']] });
   const partic = useTabla<EventoParticipante>('evento_participantes', { eq: { campana_id: cid, figura_id: figuraId } });
-  const enlaces = useTabla<MencionFigura>('mencion_figuras', { eq: { campana_id: cid, figura_id: figuraId } });
+  const enlaces = useTabla<MencionFigura>('mencion_figuras', { eq: { campana_id: cid, figura_id: figuraId }, limite: 80 });
   const idsMencion = enlaces.datos.map((e) => e.mencion_id);
   const menciones = useTabla<Mencion>('menciones', { eq: { campana_id: cid, id: idsMencion }, neq: { estado: 'Descartada' }, orden: [['publicada_en', 'desc']], limite: 50 }, idsMencion.length > 0);
 
@@ -104,17 +108,28 @@ export default function Figura() {
   if (!figuras.cargando && !figuras.error && !f) {
     return (
       <main className="page pg-figura">
-        <Vacio titulo="Esta figura no está en la campaña">
-          Puede que el enlace esté mal o que la figura se haya quitado de {campana.titulo_largo ?? campana.nombre}. <Link to={`${base}/figuras`}>Ver las figuras de la campaña</Link>
-        </Vacio>
+        <div className="fg-empty">
+          <EmptyState
+            title="Esta figura no está en la campaña"
+            description={`Puede que el enlace esté mal o que la figura se haya quitado de ${campana.titulo_largo ?? campana.nombre}.`}
+            actions={
+              <Button
+                variant="secondary"
+                size="sm"
+                label="Ver figuras de la campaña"
+                onClick={() => navigate(`${base}/figuras`)}
+              />
+            }
+          />
+        </div>
       </main>
     );
   }
 
   const rel = f ? REL[f.relacion] ?? REL['A observar'] : REL['A observar'];
+  const esPropia = f?.relacion === 'Propia';
   const cargo = f ? cargoDe(f) : null;
-  const subtitulo = f ? [cargo, typeof f.extra?.subtitulo === 'string' ? f.extra.subtitulo : null].filter(Boolean).join(' · ') : '';
-  const meta = f ? [f.partido, f.coalicion, f.territorio, f.seguidores != null ? `${compacto(f.seguidores)} seguidores · medido el ${fecha(hoy, 'largo')}` : null].filter(Boolean).join(' · ') : '';
+  const subtitulo = f ? [cargo, f.partido, f.coalicion, f.territorio].filter(Boolean).join(' · ') : '';
   const responsable = f ? responsableDe(f, nombres) : null;
   const sinCorte = f ? f.periodo == null : false;
 
@@ -122,70 +137,187 @@ export default function Figura() {
     <Carga estados={[figuras, serie, narr, temaFig, temas, eventos, partic, enlaces, menciones]}>
       {f ? (
         <main className="page pg-figura">
-          <section className="card fg-cab">
-            <span aria-hidden="true" className="fg-av" style={{ background: rel.color }}>{f.iniciales || iniciales(f.nombre)}</span>
-            <div className="fg-id">
-              <div className="fg-nom"><h1>{f.nombre}</h1><span className={`chip ${rel.cls}`}>{f.relacion}</span></div>
-              {subtitulo ? <p style={{ color: '#454E48' }}>{subtitulo}</p> : null}
-              {meta ? <p className="mu">{meta}</p> : null}
-              {responsable ? <p className="mu">Responsable en la campaña: {responsable}</p> : null}
+          {/* Slim 48px edge-to-edge top bar */}
+          <header className="fg-bar">
+            <div className="fg-bar-left">
+              <span aria-hidden="true" className={`fg-ini ${rel.cls}`}>
+                {f.iniciales || iniciales(f.nombre)}
+              </span>
+              <div className="fg-bar-id">
+                <div className="fg-bar-title">
+                  <h1 className="fg-h1">{f.nombre}</h1>
+                  {esPropia ? (
+                    <Badge variant="success" label="Propia" />
+                  ) : (
+                    <span className="fg-rel-inline">
+                      <StatusDot variant={REL_DOT[f.relacion] ?? 'neutral'} label={f.relacion} />
+                      <span>{f.relacion}</span>
+                    </span>
+                  )}
+                </div>
+                {subtitulo || responsable ? (
+                  <span className="fg-bar-meta">
+                    {[subtitulo, responsable ? `Responsable: ${responsable}` : null].filter(Boolean).join(' · ')}
+                  </span>
+                ) : null}
+              </div>
             </div>
-            <div className="fg-acc">
-              {puedeEditar && f.relacion !== 'Propia' ? (
-                <label className="fg-rel">
-                  <span className="mu">Relación</span>
-                  <select className="entrada" value={f.relacion} disabled={guardandoRel} onChange={(e) => cambiarRelacion(e.target.value as Relacion)} aria-label="Relación con la campaña">
-                    {RELACIONES_EDITABLES.map((r) => <option key={r} value={r}>{r}</option>)}
-                  </select>
-                </label>
+
+            <div className="fg-bar-right">
+              {puedeEditar && !esPropia ? (
+                <DropdownMenu
+                  button={{
+                    label: `Relación: ${f.relacion}`,
+                    size: 'sm',
+                    variant: 'secondary',
+                    isDisabled: guardandoRel,
+                  }}
+                  menuWidth={180}
+                >
+                  {RELACIONES_EDITABLES.map((r) => (
+                    <DropdownMenuItem
+                      key={r}
+                      label={r}
+                      onClick={() => void cambiarRelacion(r)}
+                      endContent={f.relacion === r ? <span className="fg-check" aria-hidden="true">✓</span> : undefined}
+                    />
+                  ))}
+                </DropdownMenu>
               ) : null}
-              <button type="button" className="btn bg" onClick={() => abrirDescarga()}><Icono d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />Descargar reporte</button>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                label="Menciones"
+                icon={<Icono n="menciones" t={14} />}
+                onClick={() => navigate(`${base}/menciones?figura=${encodeURIComponent(f.figura_id)}`)}
+              />
+
+              <span className="wana-primary-btn">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label="Descargar perfil"
+                  icon={<Icono n="reportes" t={14} />}
+                  onClick={() => abrirDescarga('Perfil de figura')}
+                />
+              </span>
             </div>
-          </section>
+          </header>
 
           {sinCorte ? (
-            <p className="mu well">Esta figura todavía no tiene corte de 30 días. Las cifras aparecen cuando la ingesta procese sus menciones.</p>
+            <div className="fg-notice">
+              Esta figura todavía no tiene corte de 30 días. Las cifras aparecen cuando la ingesta procese sus menciones.
+            </div>
           ) : null}
 
-          <section className="kpis" aria-label="Métricas">
-            <div className="kpi fg-kpi"><span className="kl">Participación</span><span className={kvs(f.participacion)}>{pct(f.participacion)}</span><span className="mu">{num(f.menciones)} de {num(total)} menciones</span></div>
-            <div className="kpi fg-kpi"><span className="kl">Sentimiento neto</span><span className={kvs(f.neto) + (f.neto == null ? '' : f.neto >= 0 ? ' tf' : ' tu')}>{neto(f.neto)}</span><span className="mu">{f.favorable != null && f.desfavorable != null ? `${f.favorable}% favorable, ${f.desfavorable}% desfavorable` : 'Sin desglose todavía'}</span></div>
-            <div className="kpi fg-kpi"><span className="kl">Alcance</span><span className={kvs(f.alcance)}>{compacto(f.alcance)}</span><span className="mu">Cuentas únicas estimadas</span></div>
-            <div className="kpi fg-kpi"><span className="kl">Tasa de interacción</span><span className={kvs(f.interaccion)}>{pct(f.interaccion)}</span><span className="mu">En publicaciones propias</span></div>
-            <div className="kpi fg-kpi"><span className="kl">Cobertura en medios</span><span className={kvs(f.notas_medios)}>{num(f.notas_medios)}</span><span className="mu">Notas en prensa, radio y TV</span></div>
-            <div className="kpi fg-kpi"><span className="kl">Índice de riesgo</span><span className={kvs(f.riesgo)}>{f.riesgo ?? 'Sin datos'}</span><span className="mu">{f.riesgo_nivel ? `${f.riesgo_nivel}, de 0 a 100` : 'Escala de 0 a 100'}</span></div>
+          {/* Flat 1px-bordered 4-segment telemetry bar */}
+          <section className="fg-telemetry" aria-label="Métricas de la figura">
+            <div className="fg-seg">
+              <span className="fg-seg-label">Participación</span>
+              <span className={f.participacion == null ? 'fg-seg-val is-empty' : 'fg-seg-val'}>
+                {pct(f.participacion)}
+              </span>
+              <span className="fg-seg-sub">
+                {f.alcance != null
+                  ? `Alcance ${compacto(f.alcance)}${f.interaccion != null ? ` · ${pct(f.interaccion)} interacción` : ''}`
+                  : 'En la conversación de la campaña'}
+              </span>
+            </div>
+
+            <div className="fg-seg">
+              <span className="fg-seg-label">Menciones</span>
+              <span className={f.periodo == null ? 'fg-seg-val is-empty' : 'fg-seg-val'}>
+                {f.periodo != null ? num(f.menciones) : 'Sin datos'}
+              </span>
+              <span className="fg-seg-sub">
+                {f.periodo != null
+                  ? `de ${num(total)}${f.notas_medios != null ? ` · ${num(f.notas_medios)} en medios` : ' en la campaña'}`
+                  : 'Sin menciones medidas todavía'}
+              </span>
+            </div>
+
+            <div className="fg-seg">
+              <span className="fg-seg-label">Sentimiento neto</span>
+              <span className={f.neto == null ? 'fg-seg-val is-empty' : f.neto >= 0 ? 'fg-seg-val tf' : 'fg-seg-val tu'}>
+                {neto(f.neto)}
+              </span>
+              <span className="fg-seg-sub">
+                {f.favorable != null && f.desfavorable != null
+                  ? `${f.favorable}% fav · ${f.desfavorable}% desf`
+                  : 'Sin desglose todavía'}
+              </span>
+            </div>
+
+            <div className="fg-seg">
+              <span className="fg-seg-label">Índice de riesgo</span>
+              <div className="fg-seg-val-wrap">
+                <span className={f.riesgo == null ? 'fg-seg-val is-empty' : 'fg-seg-val'}>
+                  {f.riesgo ?? 'Sin datos'}
+                </span>
+                {f.riesgo_nivel ? (
+                  <span className="fg-risk-status">
+                    <StatusDot
+                      variant={riesgoDot(f.riesgo_nivel)}
+                      label={`Riesgo ${f.riesgo_nivel}`}
+                      isPulsing={f.riesgo_nivel === 'Alto'}
+                    />
+                    {f.riesgo_nivel}
+                  </span>
+                ) : null}
+              </div>
+              <span className="fg-seg-sub">Escala de 0 a 100</span>
+            </div>
           </section>
 
-          <div className="tabs" role="tablist" aria-label="Secciones del perfil">
-            {PESTANAS.map((p) => (
-              <button key={p.id} type="button" className="tab" role="tab" id={`fg-tab-${p.id}`} aria-selected={pestana === p.id} aria-controls="fg-panel" onClick={() => elegir(p.id)}>{p.texto}</button>
-            ))}
-          </div>
+          {/* Slim #FAFBF9 tab bar with Astryx SegmentedControl */}
+          <nav className="fg-tabbar" aria-label="Secciones del perfil">
+            <SegmentedControl
+              value={pestana}
+              onChange={(v) => elegir(v as Pestana)}
+              label="Secciones del perfil"
+              size="sm"
+            >
+              {PESTANAS.map((p) => (
+                <SegmentedControlItem key={p.id} value={p.id} label={p.texto} />
+              ))}
+            </SegmentedControl>
+          </nav>
 
-          <div id="fg-panel" role="tabpanel" aria-labelledby={`fg-tab-${pestana}`} className="col" style={{ gap: 20 }}>
+          {/* Flat 1px-bordered tab panel */}
+          <div id="fg-panel" className="fg-panel">
             {pestana === 'resumen' ? (
-              <div className="col fade" style={{ gap: 20 }}>
-                <div className="row">
+              <div className="fg-stack-col">
+                <div className="fg-grid-2">
                   <Sentimiento f={f} />
                   <ListaNarrativas narrativas={narrativas} max={4} verTodas={() => elegir('temas')} />
                 </div>
-                {comparacion.filas.length > 1 ? <Comparacion titulo={comparacion.titulo} filas={comparacion.filas} actual={f.figura_id} base={base} /> : null}
-                <div className="row">
+                {comparacion.filas.length > 1 ? (
+                  <Comparacion titulo={comparacion.titulo} filas={comparacion.filas} actual={f.figura_id} base={base} />
+                ) : null}
+                <div className="fg-grid-2">
                   <Cobertura f={f} />
                   <ListaEventos eventos={eventosFigura} nombre={corto(f)} base={base} max={4} />
                 </div>
-                {rol && !esCliente ? <Notas campanaId={cid} figuraId={f.figura_id} hoy={hoy} zona={campana.zona_horaria} puedeEditar={puedeEditar} /> : null}
+                {rol && !esCliente ? (
+                  <Notas campanaId={cid} figuraId={f.figura_id} hoy={hoy} zona={campana.zona_horaria} puedeEditar={puedeEditar} />
+                ) : null}
               </div>
             ) : null}
+
             {pestana === 'conversacion' ? <Conversacion f={f} serie={serie.datos} /> : null}
             {pestana === 'temas' ? <TemasNarrativas temaFiguras={temaFig.datos} temas={temas.datos} narrativas={narrativas} base={base} /> : null}
-            {pestana === 'publicaciones' ? <Publicaciones menciones={menciones.datos} enlaces={enlaces.datos} figuraId={f.figura_id} hoy={hoy} zona={campana.zona_horaria} base={base} /> : null}
+            {pestana === 'publicaciones' ? (
+              <Publicaciones menciones={menciones.datos} enlaces={enlaces.datos} figuraId={f.figura_id} hoy={hoy} zona={campana.zona_horaria} base={base} />
+            ) : null}
             {pestana === 'audiencia' ? <Audiencia f={f} hoy={hoy} /> : null}
-            {pestana === 'eventos' ? <div className="row fade"><ListaEventos eventos={eventosFigura} nombre={corto(f)} base={base} /></div> : null}
+            {pestana === 'eventos' ? <ListaEventos eventos={eventosFigura} nombre={corto(f)} base={base} /> : null}
             {pestana === 'comparar' ? (
-              <div className="col fade" style={{ gap: 12 }}>
-                <Comparacion titulo={`Todas las figuras · ${figuras.datos.length}`} filas={figuras.datos} actual={f.figura_id} base={base} />
-                <p className="mu">Mismo corte de 30 días y mismo método para todas las figuras. Ordenadas por participación.</p>
+              <div className="fg-stack-col">
+                <Comparacion titulo="Todas las figuras" filas={figuras.datos} actual={f.figura_id} base={base} />
+                <div className="fg-sec-foot">
+                  Mismo corte de 30 días y mismo método para todas las figuras. Ordenadas por participación.
+                </div>
               </div>
             ) : null}
           </div>

@@ -1,8 +1,356 @@
-/* Eventos. La demo no trae reglas propias: aquí solo van los estilos que en la demo eran atributos style. */
-.pg-eventos .ev-fecha{width:44px;height:44px;flex-direction:column;gap:2px;line-height:1}
-.pg-eventos .ev-fecha .ev-mes{font-size:10px;text-transform:uppercase;letter-spacing:.04em}
-.pg-eventos .ev-fecha .ev-dia{font-size:15px;color:#1B211D}
-.pg-eventos .ev-filtros{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
-.pg-eventos .ev-nota{padding-top:2px;white-space:nowrap}
-.pg-eventos td.nw{white-space:nowrap}
-.pg-eventos .ev-sub{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+/* Eventos: directorio editorial a pantalla completa (Stripe + Apple + Paper, Astryx). */
+.page.pg-eventos {
+  max-width: none;
+  padding: 0;
+  gap: 0;
+  background: #fff;
+  min-height: calc(100vh - 49px);
+  display: flex;
+  flex-direction: column;
+}
+.page.pg-eventos > * {
+  animation: none;
+}
+
+/* Wana forest green on Astryx primary CTA */
+.pg-eventos .wana-primary-btn button {
+  background: #285A32 !important;
+  color: #fff !important;
+  border-color: #285A32 !important;
+}
+.pg-eventos .wana-primary-btn button:hover {
+  background: #1F4727 !important;
+}
+
+/* Slim 48px top command bar */
+.pg-eventos .ev-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 48px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--div);
+  background: #fff;
+}
+.pg-eventos .ev-bar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.pg-eventos .ev-h1 {
+  font: 600 18px/24px 'Libre Franklin', system-ui, sans-serif;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  margin: 0;
+}
+.pg-eventos .ev-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+.pg-eventos .ev-summary b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.pg-eventos .ev-sep {
+  opacity: 0.45;
+}
+.pg-eventos .ev-live-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink2);
+}
+.pg-eventos .ev-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.pg-eventos .ev-search {
+  width: 240px;
+}
+
+/* Slim #FAFBF9 subbar */
+.pg-eventos .ev-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--div);
+  background: #FAFBF9;
+}
+.pg-eventos .ev-subbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.pg-eventos .ev-count {
+  font-size: 12px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Empty states */
+.pg-eventos .ev-empty {
+  padding: 56px 24px;
+}
+
+/* Full-bleed Stripe-style table */
+.pg-eventos .ev-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  flex: 1;
+  background: #fff;
+}
+.pg-eventos .ev-table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  background: #fff;
+}
+.pg-eventos .ev-table thead th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--div);
+  background: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ink3);
+  text-align: left;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+.pg-eventos .ev-table thead th:first-child,
+.pg-eventos .ev-table tbody td:first-child {
+  padding-left: 20px;
+}
+.pg-eventos .ev-table thead th:last-child,
+.pg-eventos .ev-table tbody td:last-child {
+  padding-right: 20px;
+}
+.pg-eventos .ev-table th.r,
+.pg-eventos .ev-table td.r {
+  text-align: right;
+}
+
+.pg-eventos .ev-row td {
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--div);
+  vertical-align: middle;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink);
+  transition: background 0.08s var(--e);
+}
+.pg-eventos .ev-row:hover td {
+  background: #FAFBF9;
+}
+.pg-eventos .ev-row.is-live td {
+  background: #FAFBF9;
+}
+.pg-eventos .ev-row.is-live:hover td {
+  background: #EEF5EF;
+}
+
+/* Evento identity cell */
+.pg-eventos .col-evento {
+  width: 34%;
+}
+.pg-eventos .ev-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.pg-eventos .ev-cal {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  line-height: 1;
+  background: #FAFBF9;
+  border: 1px solid var(--div);
+}
+.pg-eventos .ev-cal-mes {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink3);
+}
+.pg-eventos .ev-cal-dia {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pg-eventos .ev-id,
+.pg-eventos .ev-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pg-eventos .ev-stack-r {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.pg-eventos .ev-name {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pg-eventos .ev-name:hover {
+  color: #285A32;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pg-eventos .ev-primary-txt {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.pg-eventos .ev-meta {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pg-eventos .ev-muted {
+  font-size: 12px;
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+/* Estado cell */
+.pg-eventos .col-estado {
+  white-space: nowrap;
+}
+.pg-eventos .ev-status-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.pg-eventos .ev-status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  color: var(--ink2);
+}
+
+/* Numeric cells */
+.pg-eventos .ev-num {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.pg-eventos .ev-neto {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pg-eventos .ev-neto.tf {
+  color: #285A32;
+}
+.pg-eventos .ev-neto.tu {
+  color: #B42318;
+}
+
+/* Action column */
+.pg-eventos .col-act {
+  white-space: nowrap;
+  width: 1%;
+}
+.pg-eventos .ev-act {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink3);
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: color 0.1s var(--e), background 0.1s var(--e);
+}
+.pg-eventos .ev-row:hover .ev-act {
+  color: #285A32;
+}
+.pg-eventos .ev-act:hover {
+  background: #EEF5EF;
+  color: #285A32;
+}
+
+/* Footer strip */
+.pg-eventos .ev-foot {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--div);
+  background: #FAFBF9;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink3);
+}
+.pg-eventos .ev-period {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pg-eventos .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 820px) {
+  .pg-eventos .ev-search {
+    width: 100%;
+    max-width: none;
+  }
+  .pg-eventos .ev-bar-right {
+    width: 100%;
+  }
+  .pg-eventos .ev-bar-right .ev-search {
+    flex: 1;
+  }
+}

@@ -1,6 +1,9 @@
 // Notas del equipo sobre una figura. Tabla notas_internas (entidad 'figura'). El rol Cliente no las ve:
 // la pantalla no monta este bloque para Cliente y la base tampoco se las devuelve.
 import { useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { TextArea } from '@astryxdesign/core/TextArea';
 import { db } from '../../lib/db';
 import { useTabla } from '../../lib/hooks';
 import { cuando } from '../../lib/formato';
@@ -20,7 +23,7 @@ export function Notas({ campanaId, figuraId, hoy, zona, puedeEditar }: Props) {
   const [texto, setTexto] = useState('');
   const [editando, setEditando] = useState<{ id: string; texto: string } | null>(null);
   const [ocupado, setOcupado] = useState(false);
-  const [borrando, setBorrando] = useState<string | null>(null); // id de la nota por confirmar
+  const [borrando, setBorrando] = useState<string | null>(null);
 
   const nombre = (id: string | null) => autores.datos.find((p) => p.id === id)?.nombre_corto ?? 'Alguien del equipo';
 
@@ -60,53 +63,109 @@ export function Notas({ campanaId, figuraId, hoy, zona, puedeEditar }: Props) {
   }
 
   return (
-    <section className="card fg-notas" aria-label="Notas del equipo">
-      <div className="ch">
-        <h2>Notas del equipo{notas.datos.length ? ` · ${notas.datos.length}` : ''}</h2>
-        <span className="mu">Solo las ve el equipo, no el cliente</span>
+    <section className="fg-sec fg-sec-paper" aria-label="Notas del equipo">
+      <div className="fg-sec-head">
+        <div className="fg-sec-title">
+          <h2>Notas del equipo</h2>
+          {notas.datos.length ? <span className="fg-count">{notas.datos.length}</span> : null}
+        </div>
+        <span className="fg-meta">Solo las ve el equipo, no el cliente</span>
       </div>
-      {notas.error ? <p className="error-txt">{notas.error}</p> : null}
-      {puedeEditar ? (
-        <div className="fg-nueva">
-          <label className="campo">
-            <span>Nueva nota</span>
-            <textarea className="entrada fg-ta" rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Contexto, acuerdos o seguimiento sobre esta figura" maxLength={2000} />
-          </label>
-          <div><button type="button" className="btn bp" disabled={ocupado || !texto.trim()} onClick={guardar}>Guardar nota</button></div>
-        </div>
-      ) : null}
-      {notas.cargando ? <p className="mu">Cargando notas…</p> : notas.datos.length ? (
-        <div className="list">
-          {notas.datos.map((n) => {
-            const mia = !!persona && n.autor_id === persona.id;
-            const enEdicion = editando?.id === n.id;
-            return (
-              <div className="li fg-nota" key={n.id}>
-                <div className="gr">
-                  <span className="mu">{nombre(n.autor_id)} · {cuando(n.creada_en, hoy, zona)}{n.actualizada_en && n.actualizada_en !== n.creada_en ? ' · editada' : ''}</span>
-                  {enEdicion ? (
-                    <>
-                      <textarea className="entrada fg-ta" rows={3} aria-label="Editar nota" value={editando.texto} onChange={(e) => setEditando({ id: n.id, texto: e.target.value })} maxLength={2000} />
-                      <div className="fg-acc">
-                        <button type="button" className="btn bp" disabled={ocupado || !editando.texto.trim()} onClick={cambiar}>Guardar cambios</button>
-                        <button type="button" className="btn bg" onClick={() => setEditando(null)}>Cancelar</button>
+
+      <div className="fg-sec-body">
+        {notas.error ? <p className="error-txt">{notas.error}</p> : null}
+
+        {puedeEditar ? (
+          <div className="fg-nueva">
+            <TextArea
+              label="Nueva nota"
+              value={texto}
+              onChange={(val) => setTexto(val)}
+              placeholder="Contexto, acuerdos o seguimiento sobre esta figura"
+              rows={3}
+              width="100%"
+              htmlMaxLength={2000}
+            />
+            <div className="fg-nueva-acc">
+              <span className="wana-primary-btn">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label="Guardar nota"
+                  isLoading={ocupado && !editando}
+                  isDisabled={ocupado || !texto.trim()}
+                  onClick={() => void guardar()}
+                />
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        {notas.cargando ? (
+          <p className="fg-meta">Cargando notas…</p>
+        ) : notas.datos.length ? (
+          <div className="fg-rows fg-rows-inset">
+            {notas.datos.map((n) => {
+              const mia = !!persona && n.autor_id === persona.id;
+              const enEdicion = editando?.id === n.id;
+              return (
+                <div className="fg-nota-row" key={n.id}>
+                  <div className="fg-nota-main">
+                    <span className="fg-meta">
+                      {nombre(n.autor_id)} · {cuando(n.creada_en, hoy, zona)}
+                      {n.actualizada_en && n.actualizada_en !== n.creada_en ? ' · editada' : ''}
+                    </span>
+                    {enEdicion ? (
+                      <div className="fg-nueva">
+                        <TextArea
+                          label="Editar nota"
+                          isLabelHidden
+                          value={editando.texto}
+                          onChange={(val) => setEditando({ id: n.id, texto: val })}
+                          rows={3}
+                          width="100%"
+                          htmlMaxLength={2000}
+                        />
+                        <div className="fg-acc">
+                          <span className="wana-primary-btn">
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              label="Guardar cambios"
+                              isLoading={ocupado}
+                              isDisabled={ocupado || !editando.texto.trim()}
+                              onClick={() => void cambiar()}
+                            />
+                          </span>
+                          <Button variant="secondary" size="sm" label="Cancelar" onClick={() => setEditando(null)} />
+                        </div>
                       </div>
-                    </>
-                  ) : <p className="fg-txt">{n.texto}</p>}
-                </div>
-                {puedeEditar && mia && !enEdicion && borrando === n.id ? (
-                  <Confirmar pregunta="¿Borrar esta nota? No se puede deshacer." si="Sí, borrar" alConfirmar={() => borrar(n.id)} alCancelar={() => setBorrando(null)} />
-                ) : puedeEditar && mia && !enEdicion ? (
-                  <div className="fg-acc">
-                    <button type="button" className="enlace-btn" onClick={() => setEditando({ id: n.id, texto: n.texto })}>Editar</button>
-                    <button type="button" className="enlace-btn" onClick={() => setBorrando(n.id)}>Borrar</button>
+                    ) : (
+                      <p className="fg-txt">{n.texto}</p>
+                    )}
                   </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      ) : <p className="mu">{puedeEditar ? 'Todavía no hay notas. Escribe la primera arriba.' : 'Todavía no hay notas del equipo sobre esta figura.'}</p>}
+                  {puedeEditar && mia && !enEdicion && borrando === n.id ? (
+                    <Confirmar pregunta="¿Borrar esta nota? No se puede deshacer." si="Sí, borrar" alConfirmar={() => borrar(n.id)} alCancelar={() => setBorrando(null)} />
+                  ) : puedeEditar && mia && !enEdicion ? (
+                    <div className="fg-acc">
+                      <Button variant="ghost" size="sm" label="Editar" onClick={() => setEditando({ id: n.id, texto: n.texto })} />
+                      <Button variant="ghost" size="sm" label="Borrar" onClick={() => setBorrando(n.id)} />
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="fg-empty-inline">
+            <EmptyState
+              isCompact
+              title="Sin notas del equipo"
+              description={puedeEditar ? 'Todavía no hay notas. Escribe la primera arriba.' : 'Todavía no hay notas del equipo sobre esta figura.'}
+            />
+          </div>
+        )}
+      </div>
     </section>
   );
 }

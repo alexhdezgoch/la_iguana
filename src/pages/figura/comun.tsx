@@ -1,15 +1,42 @@
 // Piezas pequeñas de la ficha de figura: tipos derivados, helpers de texto y gráficas sin datos propios.
-import type { Evento, FiguraCampana, Narrativa, Sentimiento } from '../../lib/tipos';
+import type { StatusDotVariant } from '@astryxdesign/core/StatusDot';
+import type { Evento, FiguraCampana, Narrativa, Relacion, Sentimiento } from '../../lib/tipos';
 import { fecha, aFecha } from '../../lib/formato';
 
-export const DIRECCION: Record<string, { texto: string; cls: string }> = {
-  Favorable: { texto: 'A favor', cls: 'chip fav' },
-  Desfavorable: { texto: 'En contra', cls: 'chip unf' },
-  Posicionamiento: { texto: 'Posicionamiento', cls: 'chip watch' },
-  'Sin dirección': { texto: 'Sin dirección', cls: 'chip watch' },
+export const DIRECCION: Record<string, { texto: string; cls: string; dot: StatusDotVariant }> = {
+  Favorable: { texto: 'A favor', cls: 'chip fav', dot: 'success' },
+  Desfavorable: { texto: 'En contra', cls: 'chip unf', dot: 'error' },
+  Posicionamiento: { texto: 'Posicionamiento', cls: 'chip watch', dot: 'neutral' },
+  'Sin dirección': { texto: 'Sin dirección', cls: 'chip watch', dot: 'neutral' },
 };
 
 export const SENTIMIENTO: Record<Sentimiento, string> = { Favorable: 'chip fav', Neutral: 'chip watch', Desfavorable: 'chip unf' };
+
+export const SENTIMIENTO_DOT: Record<Sentimiento, StatusDotVariant> = {
+  Favorable: 'success',
+  Neutral: 'neutral',
+  Desfavorable: 'error',
+};
+
+export const REL_DOT: Record<Relacion, StatusDotVariant> = {
+  Propia: 'success',
+  Aliada: 'accent',
+  Rival: 'warning',
+  'A observar': 'neutral',
+};
+
+export function riesgoDot(nivel: string | null | undefined): StatusDotVariant {
+  if (nivel === 'Alto') return 'error';
+  if (nivel === 'Medio') return 'warning';
+  return 'success';
+}
+
+export function estadoEventoDot(estado: string): StatusDotVariant {
+  if (estado === 'Programado' || estado === 'En curso') return 'success';
+  if (estado === 'Cerrado') return 'neutral';
+  if (estado === 'Cancelado') return 'error';
+  return 'warning';
+}
 
 /** Un evento ligado a la figura: como participante (neto propio del evento) o como evento propio de la figura propia. */
 export interface EventoFigura { evento: Evento; neto: number | null; rol: string | null }
@@ -59,7 +86,7 @@ export function SerieDia({ puntos }: { puntos: Array<{ fecha: string; menciones:
         <path d={`${linea} L${W} ${H} L0 ${H} Z`} fill="#E7F0E8" />
         <path d={linea} fill="none" stroke="#285A32" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="fg-eje mu">
+      <div className="fg-eje">
         <span>{fecha(puntos[0]?.fecha, 'corto')}</span>
         <span>Pico: {puntos[pico]?.menciones.toLocaleString('en-US')} el {fecha(puntos[pico]?.fecha, 'corto')}</span>
         <span>{fecha(puntos[n - 1]?.fecha, 'corto')}</span>

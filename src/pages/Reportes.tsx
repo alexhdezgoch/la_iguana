@@ -3,10 +3,17 @@
 // con estado 'Pendiente de envío' y la interfaz lo dice así. Nunca se marca nada como enviado.
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { Divider } from '@astryxdesign/core/Divider';
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSubMenu } from '@astryxdesign/core/DropdownMenu';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
 import { useSesion } from '../shell/Sesion';
 import { useAcciones } from '../shell/Acciones';
-import { Carga, Vacio } from '../shell/Estados';
+import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useTabla } from '../lib/hooks';
 import { db } from '../lib/db';
@@ -15,12 +22,22 @@ import type { Evento, Persona, Reporte, ReporteEnvio, ReportePlantilla } from '.
 import { Editor } from './reportes/Editor';
 import { VerEnvio } from './reportes/VerEnvio';
 import type { Contenido, SeccionCfg } from '../lib/reportes/documento';
-import { COLA, ESTADO_ENVIO, aLas, descripcionDe, enDias, gmt, listasDe, momento, nombreDest, periodoEnvio, ponerEnCola, resumenDest } from './reportes/util';
+import { COLA, aLas, descripcionDe, enDias, gmt, listasDe, momento, nombreDest, periodoEnvio, ponerEnCola, resumenDest } from './reportes/util';
 import './Reportes.css';
 
 const ORDEN_ESTADOS = ['Pendiente de envío', 'En revisión', 'Borrador', 'Entregado', 'Envío parcial', 'Fallido'];
 const ABIERTOS = ['Pendiente de envío', 'En revisión', 'Borrador'];
 const TIPO_CORTO: Record<string, string> = { 'Semanal de narrativas': 'Semanal' };
+
+const DOT_ENVIO: Record<string, 'success' | 'warning' | 'error' | 'neutral'> = {
+  Entregado: 'success',
+  Enviado: 'success',
+  'Envío parcial': 'warning',
+  'En revisión': 'warning',
+  'Pendiente de envío': 'warning',
+  Borrador: 'neutral',
+  Fallido: 'error',
+};
 
 export default function Reportes() {
   usePagina('Reportes');
@@ -32,7 +49,8 @@ export default function Reportes() {
   const { persona } = useSesion();
   const { aviso, abrirDescarga } = useAcciones();
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') ?? 'prog';
+  const rawTab = params.get('tab') ?? 'prog';
+  const tab = rawTab === 'hist' || rawTab === 'plant' ? rawTab : 'prog';
   const ver = params.get('ver');
   const envioId = params.get('envio');
   const fTipo = params.get('ftipo') ?? 'todos';
@@ -78,7 +96,13 @@ export default function Reportes() {
     if (ver !== 'nuevo' && !rep && !reportes.cargando) {
       return (
         <main className="page pg-reportes">
-          <Vacio titulo="Este reporte no está disponible"><button type="button" className="lkb" onClick={() => ir({ ver: null, plantilla: null })}>Volver a reportes</button></Vacio>
+          <div className="rep-empty">
+            <EmptyState
+              title="Este reporte no está disponible"
+              description="Puede que se haya borrado o que tu rol no tenga acceso."
+              actions={<Button variant="secondary" size="sm" label="Volver a reportes" onClick={() => ir({ ver: null, plantilla: null })} />}
+            />
+          </div>
         </main>
       );
     }
@@ -121,6 +145,7 @@ export default function Reportes() {
   const vacia = !reportes.datos.length;
   const programados = reportes.datos.filter((r) => r.frecuencia !== 'Una vez');
   const aPedido = reportes.datos.filter((r) => r.frecuencia === 'Una vez');
+  const activosCount = reportes.datos.filter((r) => r.estado !== 'Pausado').length;
 
   // ---------- historial ----------
   const tipoDe = (e: ReporteEnvio) => repDe(e.reporte_id)?.tipo ?? 'Sin tipo';
@@ -131,6 +156,7 @@ export default function Reportes() {
   const tiposHist = [...new Set(envios.datos.map(tipoDe))];
   const estadosHist = ORDEN_ESTADOS.filter((s) => envios.datos.some((e) => e.estado === s));
   const hist = ordenados.filter((e) => (fTipo === 'todos' || tipoDe(e) === fTipo) && (fEst === 'todos' || e.estado === fEst));
+  const filtrosHist = (fTipo !== 'todos' ? 1 : 0) + (fEst !== 'todos' ? 1 : 0);
 
   // ---------- plantillas ----------
   const metaPlantilla = (p: ReportePlantilla) => {
@@ -147,236 +173,485 @@ export default function Reportes() {
   return (
     <Carga estados={[reportes, plantillas, envios, personas, eventos]}>
       <main className="page pg-reportes">
-        <div className="ph">
-          <div>
-            <h1>Reportes</h1>
-            <p className="mu">{sub}</p>
+        {/* Slim 48px edge-to-edge command bar */}
+        <header className="rep-bar">
+          <div className="rep-bar-left">
+            <h1 className="rep-h1">Reportes</h1>
+            <span className="rep-pulse" title={sub}>
+              <b>{activosCount}</b> {activosCount === 1 ? 'activo' : 'activos'}
+              <span className="rep-dot-sep">·</span>
+              <b>{envios.datos.length}</b> {envios.datos.length === 1 ? 'envío' : 'envíos'}
+            </span>
           </div>
-          <div className="acts">
-            {vacia ? null : <button type="button" className="btn bg" onClick={() => abrirDescarga()}>Descargar reporte</button>}
+
+          <div className="rep-bar-right">
+            <SegmentedControl
+              value={tab}
+              onChange={(v) => ir({ tab: v === 'prog' ? null : v })}
+              label="Secciones de reportes"
+              size="sm"
+            >
+              <SegmentedControlItem value="prog" label={`Programados · ${reportes.datos.length}`} />
+              <SegmentedControlItem value="hist" label={`Historial · ${envios.datos.length}`} />
+              <SegmentedControlItem value="plant" label={`Plantillas · ${plantillas.datos.length}`} />
+            </SegmentedControl>
+
+            {vacia ? null : (
+              <Button variant="secondary" size="sm" label="Descargar ahora" onClick={() => abrirDescarga()} />
+            )}
             {puedeEditar ? (
-              <button type="button" className="btn bp" onClick={() => ir({ ver: 'nuevo' })}>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>Nuevo reporte
-              </button>
+              <span className="wana-primary-btn">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label="Nuevo reporte"
+                  icon={<Icono n="mas" g={2} />}
+                  onClick={() => ir({ ver: 'nuevo' })}
+                />
+              </span>
             ) : null}
           </div>
-        </div>
-
-        <div className="tabs" role="tablist" aria-label="Secciones de reportes">
-          {[['prog', 'Programados'], ['hist', 'Historial'], ['plant', 'Plantillas']].map(([k, t]) => (
-            <button key={k} type="button" className="tab" role="tab" aria-selected={tab === k} onClick={() => ir({ tab: k === 'prog' ? null : k })}>{t}</button>
-          ))}
-        </div>
+        </header>
 
         {tab === 'prog' ? (
-          <div className="col fade" style={{ gap: 20 }}>
-            {vacia ? (
-              <Vacio titulo="Todavía no hay reportes programados"
-                accion={puedeEditar ? <>
-                  <button type="button" className="btn bg" onClick={() => ir({ ver: 'nuevo' })}><Icono n="mas" g={2} />Crear reporte</button>
-                  {plantillas.datos.length ? <button type="button" className="btn bg" onClick={() => ir({ tab: 'plant' })}>Partir de una plantilla</button> : null}
-                </> : null}>
-                {puedeEditar ? 'Programa un reporte para el equipo o el cliente: queda armado y en cola en cada fecha.' : 'Cuando el equipo programe un reporte aparecerá aquí.'}
-              </Vacio>
-            ) : (
-              <div className="row" style={{ alignItems: 'stretch' }}>
-                {programados.map((r) => {
-                  const pausado = r.estado === 'Pausado';
-                  const ultimo = envios.datos.filter((e) => e.reporte_id === r.id && e.enviado_en).sort((a, b) => (b.enviado_en ?? '').localeCompare(a.enviado_en ?? ''))[0];
-                  const enCola = envios.datos.filter((e) => e.reporte_id === r.id && e.estado === 'Pendiente de envío').length;
-                  const evProx = r.extra?.proximo_evento_id ? eventos.datos.find((e) => e.id === r.extra.proximo_evento_id) : null;
-                  const facts: Array<[string, string]> = [
-                    ['Destinatarios', resumenDest(r.destinatarios, listas, personas.datos)],
-                    ['Último envío', ultimo ? (ultimo.extra?.evento_id && eventos.datos.find((e) => e.id === ultimo.extra.evento_id)
-                      ? `${fecha(diaEn(ultimo.enviado_en, zona), 'corto')} · ${eventos.datos.find((e) => e.id === ultimo.extra.evento_id)!.nombre}, ${ultimo.entregados ?? 0} de ${ultimo.destinatarios ?? 0}`
-                      : `${momento(ultimo.enviado_en, hoy, zona)} · entregado a ${ultimo.entregados ?? 0} de ${ultimo.destinatarios ?? 0}`) : r.ultimo_envio ? momento(r.ultimo_envio, hoy, zona) : 'Sin envíos todavía'],
-                    [evProx ? 'Próximo' : 'Próximo envío', pausado ? 'En pausa, no se enviará'
-                      : evProx ? `${evProx.nombre}${r.proximo_envio ? ` · borrador el ${fecha(diaEn(r.proximo_envio, zona), 'corto')}` : ''}`
-                        : r.proximo_envio ? momento(r.proximo_envio, hoy, zona) : r.frecuencia === 'Una vez' ? 'Se envía cuando lo pidas' : 'Sin programar'],
-                  ];
-                  return (
-                    <section className="card c1" key={r.id} aria-label={`Reporte programado: ${r.nombre}`}>
-                      <div className="ch" style={{ alignItems: 'center' }}>
-                        <h2>{r.nombre}</h2>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          <span className={pausado ? 'chip warn' : 'chip live'}>{pausado ? 'Pausado' : 'Activo'}</span>
-                          {r.requiere_aprobacion ? <span className="chip ring">Requiere aprobación</span> : null}
-                        </div>
-                      </div>
-                      <p className="sm">{descripcionDe(r)}</p>
-                      <div className="list">
-                        {facts.map(([l, v]) => (
-                          <div className="li" key={l} style={{ alignItems: 'baseline', padding: '8px 0' }}><span className="mu" style={{ flex: '0 0 104px' }}>{l}</span><span className="sm" style={{ flex: 1, minWidth: 0 }}>{v}</span></div>
-                        ))}
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 'auto' }}>
-                        <button type="button" className="btn bg" onClick={() => ir({ ver: r.id })}>Vista previa</button>
-                        {puedeEditar ? (
-                          <>
-                            <button type="button" className="btn bg" disabled={!!ocupado} onClick={() => enviarAhora(r)}>{ocupado === `env-${r.id}` ? 'Poniendo en cola…' : 'Poner en cola'}</button>
-                            <button type="button" className="btn bg" disabled={!!ocupado} aria-pressed={pausado} onClick={() => pausar(r)}>{pausado ? 'Activar' : 'Pausar'}</button>
-                          </>
-                        ) : null}
-                      </div>
-                      {enCola ? (
-                        <div className="well sm fade" role="status" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                          <span className="chip ring">En cola</span>
-                          <span style={{ flex: '1 1 140px' }}>{enCola === 1 ? '1 envío pendiente' : `${enCola} envíos pendientes`}. {COLA}</span>
-                          <button type="button" className="lkb" onClick={() => ir({ tab: 'hist', ftipo: null, festado: 'Pendiente de envío' })}>Ver en historial</button>
-                        </div>
-                      ) : null}
-                    </section>
-                  );
-                })}
-              </div>
-            )}
+          vacia ? (
+            <div className="rep-empty">
+              <EmptyState
+                title="Todavía no hay reportes programados"
+                description={puedeEditar ? 'Programa un reporte para el equipo o el cliente: queda armado y en cola en cada fecha.' : 'Cuando el equipo programe un reporte aparecerá aquí.'}
+                actions={puedeEditar ? (
+                  <>
+                    <span className="wana-primary-btn">
+                      <Button variant="primary" size="sm" label="Crear reporte" icon={<Icono n="mas" g={2} />} onClick={() => ir({ ver: 'nuevo' })} />
+                    </span>
+                    {plantillas.datos.length ? (
+                      <Button variant="secondary" size="sm" label="Partir de una plantilla" onClick={() => ir({ tab: 'plant' })} />
+                    ) : null}
+                  </>
+                ) : undefined}
+              />
+            </div>
+          ) : (
+            <div className="rep-body">
+              {programados.length ? (
+                <section className="rep-sec" aria-label="Reportes programados">
+                  <div className="rep-table-wrap">
+                    <table className="rep-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Reporte</th>
+                          <th scope="col">Estado</th>
+                          <th scope="col">Destinatarios</th>
+                          <th scope="col">Último envío</th>
+                          <th scope="col">Próximo envío</th>
+                          <th scope="col">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {programados.map((r) => {
+                          const pausado = r.estado === 'Pausado';
+                          const ultimo = envios.datos.filter((e) => e.reporte_id === r.id && e.enviado_en).sort((a, b) => (b.enviado_en ?? '').localeCompare(a.enviado_en ?? ''))[0];
+                          const enCola = envios.datos.filter((e) => e.reporte_id === r.id && e.estado === 'Pendiente de envío').length;
+                          const evProx = r.extra?.proximo_evento_id ? eventos.datos.find((e) => e.id === r.extra.proximo_evento_id) : null;
+                          const ultimoTxt = ultimo
+                            ? (ultimo.extra?.evento_id && eventos.datos.find((e) => e.id === ultimo.extra.evento_id)
+                              ? `${fecha(diaEn(ultimo.enviado_en, zona), 'corto')} · ${eventos.datos.find((e) => e.id === ultimo.extra.evento_id)!.nombre}, ${ultimo.entregados ?? 0} de ${ultimo.destinatarios ?? 0}`
+                              : `${momento(ultimo.enviado_en, hoy, zona)} · ${ultimo.entregados ?? 0} de ${ultimo.destinatarios ?? 0}`)
+                            : r.ultimo_envio ? momento(r.ultimo_envio, hoy, zona) : 'Sin envíos todavía';
+                          const proxTxt = pausado
+                            ? 'En pausa, no se enviará'
+                            : evProx
+                              ? `${evProx.nombre}${r.proximo_envio ? ` · borrador el ${fecha(diaEn(r.proximo_envio, zona), 'corto')}` : ''}`
+                              : r.proximo_envio
+                                ? momento(r.proximo_envio, hoy, zona)
+                                : r.frecuencia === 'Una vez' ? 'Se envía cuando lo pidas' : 'Sin programar';
 
-            {aPedido.length ? (
-              <section className="card">
-                <div className="ch"><h2>A pedido</h2><span className="mu">Sin programación: salen cuando alguien los envía</span></div>
-                <div className="list">
-                  {aPedido.map((r) => {
-                    const ultimo = envios.datos.filter((e) => e.reporte_id === r.id)[0];
-                    const enCola = envios.datos.filter((e) => e.reporte_id === r.id && e.estado === 'Pendiente de envío').length;
-                    return (
-                      <div className="li" key={r.id} style={{ flexWrap: 'wrap' }}>
-                        <div className="gr" style={{ flex: '1 1 280px' }}>
-                          <span className="b">{r.nombre}</span>
-                          <span className="mu">{[r.tipo, resumenDest(r.destinatarios, listas, personas.datos), ultimo ? `último: ${ultimo.estado.toLowerCase()}, ${aLas(ultimo.generado_en, hoy, zona)}` : 'sin envíos todavía', enCola ? `${enCola} en cola` : null].filter(Boolean).join(' · ')}</span>
-                        </div>
-                        {r.requiere_aprobacion ? <span className="chip ring">Requiere aprobación</span> : null}
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                          <button type="button" className="btn bg" onClick={() => ir({ ver: r.id })}>Vista previa</button>
-                          {puedeEditar ? <button type="button" className="btn bg" disabled={!!ocupado} onClick={() => enviarAhora(r)}>{ocupado === `env-${r.id}` ? 'Poniendo en cola…' : 'Poner en cola'}</button> : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ) : null}
+                          return (
+                            <tr key={r.id}>
+                              <td>
+                                <div className="rep-cell-main">
+                                  <div className="rep-cell-title-row">
+                                    <button type="button" className="rep-link-title" onClick={() => ir({ ver: r.id })}>{r.nombre}</button>
+                                    {r.requiere_aprobacion ? <Badge variant="info" label="Requiere aprobación" /> : null}
+                                  </div>
+                                  <span className="rep-cell-sub">{descripcionDe(r)}</span>
+                                  {enCola ? (
+                                    <div className="rep-queue-inline" role="status">
+                                      <Badge variant="warning" label="Pendiente de envío" />
+                                      <span>{enCola === 1 ? '1 envío en cola' : `${enCola} envíos en cola`}</span>
+                                      <button type="button" className="lkb" onClick={() => ir({ tab: 'hist', ftipo: null, festado: 'Pendiente de envío' })}>Ver en historial</button>
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </td>
+                              <td>
+                                <span className="rep-status">
+                                  <StatusDot variant={pausado ? 'warning' : 'success'} label={pausado ? 'Pausado' : 'Activo'} />
+                                  <span>{pausado ? 'Pausado' : 'Activo'}</span>
+                                </span>
+                              </td>
+                              <td className="rep-cell-val">{resumenDest(r.destinatarios, listas, personas.datos)}</td>
+                              <td className="rep-cell-val">{ultimoTxt}</td>
+                              <td className="rep-cell-val">{proxTxt}</td>
+                              <td>
+                                <div className="rep-acts">
+                                  <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />
+                                  {puedeEditar ? (
+                                    <>
+                                      <Button
+                                        variant="secondary"
+                                        size="sm"
+                                        label={ocupado === `env-${r.id}` ? 'Encolando…' : 'Poner en cola'}
+                                        isDisabled={!!ocupado}
+                                        onClick={() => enviarAhora(r)}
+                                      />
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        label={pausado ? 'Activar' : 'Pausar'}
+                                        isDisabled={!!ocupado}
+                                        onClick={() => pausar(r)}
+                                      />
+                                    </>
+                                  ) : null}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ) : null}
 
-            {enRevision.length || proximosBorradores.length ? (
-              <section className="card">
-                <div className="ch"><h2>Por aprobar</h2><span className="mu">{enRevision.length ? `${enRevision.length} ${enRevision.length === 1 ? 'borrador espera' : 'borradores esperan'} revisión` : 'Nada pendiente hoy'}</span></div>
-                <div className="list">
-                  {enRevision.map((e) => {
-                    const r = repDe(e.reporte_id);
-                    const nombres = r ? (r.destinatarios as Array<{ lista?: string; persona_id?: string }>).map((d) => (d.lista ? `la lista "${listas.find((l) => l.id === d.lista)?.nombre ?? d.lista}"` : nombreDest(d, listas, personas.datos).nombre)) : [];
-                    const para = nombres.length ? (nombres.length > 1 ? `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}` : nombres[0]) : null;
-                    return (
-                      <div className="li" key={e.id} style={{ flexWrap: 'wrap' }}>
-                        <div className="gr" style={{ flex: '1 1 280px' }}>
-                          <span className="b">{e.titulo ?? r?.nombre}</span>
-                          <span className="mu">{[para ? `Para ${para}, ${e.destinatarios ?? 0} ${e.destinatarios === 1 ? 'contacto' : 'contactos'}.` : null, e.extra?.cierra_en ? `Se cierra ${aLas(e.extra.cierra_en, hoy, zona)}.` : null, e.extra?.nota ?? null].filter(Boolean).join(' ')}</span>
-                        </div>
-                        <span className="chip ring">En revisión</span>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                          <button type="button" className="btn bg" onClick={() => ir({ envio: e.id })}>Revisar</button>
-                          {puedeEditar ? <button type="button" className="btn bp" disabled={!!ocupado} onClick={() => aprobar(e)}>Aprobar</button> : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {proximosBorradores.map((r) => (
-                    <div className="li" key={r.id}>
-                      <div className="gr">
-                        <span className="b">{r.nombre} del {fecha(diaEn(r.proximo_envio, zona), 'dia')}</span>
-                        <span className="mu">
-                          El borrador se genera a las {String(r.extra.borrador_hora).replace(/^0/, '')}{r.extra.borrador_cierre ? ` y se cierra a las ${String(r.extra.borrador_cierre).replace(/^0/, '')}` : ''}.
-                          {r.requiere_aprobacion ? ' Necesita aprobación antes de salir.' : ` No requiere aprobación: queda listo para las ${(r.hora ?? '').replace(/^0/, '')} aunque nadie lo revise.`}
-                        </span>
-                      </div>
-                      <span className="chip watch">{enDias(r.proximo_envio, hoy, zona)}</span>
+              {aPedido.length ? (
+                <>
+                  {programados.length ? <Divider /> : null}
+                  <section className="rep-sec" aria-label="Reportes a pedido">
+                    <div className="rep-sec-head">
+                      <h2 className="rep-sec-title">A pedido</h2>
+                      <span className="rep-sec-sub">Sin programación: salen cuando alguien los envía</span>
                     </div>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            {campana.veda_inicio && !vacia ? (
-              <p className="mu note">Veda electoral del {rango(campana.veda_inicio, campana.veda_fin).replace(' a ', ' al ')}: los reportes programados deben salir solo a destinatarios internos; los envíos al cliente y los enlaces con acceso no se programan esos días. El monitoreo continúa.</p>
-            ) : null}
-          </div>
+                    <div className="rep-list">
+                      {aPedido.map((r) => {
+                        const ultimo = envios.datos.filter((e) => e.reporte_id === r.id)[0];
+                        const enCola = envios.datos.filter((e) => e.reporte_id === r.id && e.estado === 'Pendiente de envío').length;
+                        return (
+                          <div className="rep-list-row" key={r.id}>
+                            <div className="rep-list-main">
+                              <div className="rep-cell-title-row">
+                                <button type="button" className="rep-link-title" onClick={() => ir({ ver: r.id })}>{r.nombre}</button>
+                                {r.requiere_aprobacion ? <Badge variant="info" label="Requiere aprobación" /> : null}
+                                {enCola ? <Badge variant="warning" label="Pendiente de envío" /> : null}
+                              </div>
+                              <span className="rep-cell-sub">
+                                {[r.tipo, resumenDest(r.destinatarios, listas, personas.datos), ultimo ? `último: ${ultimo.estado.toLowerCase()}, ${aLas(ultimo.generado_en, hoy, zona)}` : 'sin envíos todavía', enCola ? `${enCola} en cola` : null].filter(Boolean).join(' · ')}
+                              </span>
+                            </div>
+                            <div className="rep-list-acts">
+                              <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />
+                              {puedeEditar ? (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  label={ocupado === `env-${r.id}` ? 'Encolando…' : 'Poner en cola'}
+                                  isDisabled={!!ocupado}
+                                  onClick={() => enviarAhora(r)}
+                                />
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </>
+              ) : null}
+
+              {enRevision.length || proximosBorradores.length ? (
+                <>
+                  <Divider />
+                  <section className="rep-sec" aria-label="Borradores por aprobar">
+                    <div className="rep-sec-head">
+                      <h2 className="rep-sec-title">Por aprobar</h2>
+                      <span className="rep-sec-sub">
+                        {enRevision.length ? `${enRevision.length} ${enRevision.length === 1 ? 'borrador espera' : 'borradores esperan'} revisión` : 'Nada pendiente hoy'}
+                      </span>
+                    </div>
+                    <div className="rep-list">
+                      {enRevision.map((e) => {
+                        const r = repDe(e.reporte_id);
+                        const nombres = r ? (r.destinatarios as Array<{ lista?: string; persona_id?: string }>).map((d) => (d.lista ? `la lista "${listas.find((l) => l.id === d.lista)?.nombre ?? d.lista}"` : nombreDest(d, listas, personas.datos).nombre)) : [];
+                        const para = nombres.length ? (nombres.length > 1 ? `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}` : nombres[0]) : null;
+                        return (
+                          <div className="rep-list-row" key={e.id}>
+                            <div className="rep-list-main">
+                              <div className="rep-cell-title-row">
+                                <button type="button" className="rep-link-title" onClick={() => ir({ envio: e.id })}>{e.titulo ?? r?.nombre}</button>
+                                <span className="rep-status">
+                                  <StatusDot variant="warning" label="En revisión" />
+                                  <span>En revisión</span>
+                                </span>
+                              </div>
+                              <span className="rep-cell-sub">
+                                {[para ? `Para ${para}, ${e.destinatarios ?? 0} ${e.destinatarios === 1 ? 'contacto' : 'contactos'}.` : null, e.extra?.cierra_en ? `Se cierra ${aLas(e.extra.cierra_en, hoy, zona)}.` : null, e.extra?.nota ?? null].filter(Boolean).join(' ')}
+                              </span>
+                            </div>
+                            <div className="rep-list-acts">
+                              <Button variant="secondary" size="sm" label="Revisar" onClick={() => ir({ envio: e.id })} />
+                              {puedeEditar ? (
+                                <span className="wana-primary-btn">
+                                  <Button variant="primary" size="sm" label="Aprobar" isDisabled={!!ocupado} onClick={() => aprobar(e)} />
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {proximosBorradores.map((r) => (
+                        <div className="rep-list-row" key={r.id}>
+                          <div className="rep-list-main">
+                            <span className="rep-cell-strong">{r.nombre} del {fecha(diaEn(r.proximo_envio, zona), 'dia')}</span>
+                            <span className="rep-cell-sub">
+                              El borrador se genera a las {String(r.extra.borrador_hora).replace(/^0/, '')}{r.extra.borrador_cierre ? ` y se cierra a las ${String(r.extra.borrador_cierre).replace(/^0/, '')}` : ''}.
+                              {r.requiere_aprobacion ? ' Necesita aprobación antes de salir.' : ` No requiere aprobación: queda listo para las ${(r.hora ?? '').replace(/^0/, '')} aunque nadie lo revise.`}
+                            </span>
+                          </div>
+                          <span className="rep-status">
+                            <StatusDot variant="neutral" label={enDias(r.proximo_envio, hoy, zona)} />
+                            <span>{enDias(r.proximo_envio, hoy, zona)}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              ) : null}
+
+              {campana.veda_inicio ? (
+                <p className="rep-note">Veda electoral del {rango(campana.veda_inicio, campana.veda_fin).replace(' a ', ' al ')}: los reportes programados deben salir solo a destinatarios internos; los envíos al cliente y los enlaces con acceso no se programan esos días. El monitoreo continúa.</p>
+              ) : null}
+            </div>
+          )
         ) : null}
 
         {tab === 'hist' ? (
-          <div className="col fade">
-            {envios.datos.length ? (
-              <>
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px 16px' }}>
-                  <div className="seg" role="group" aria-label="Filtrar por tipo">
-                    {['todos', ...tiposHist].map((t) => <button key={t} type="button" className="pill" aria-pressed={fTipo === t} onClick={() => ir({ ftipo: t === 'todos' ? null : t })}>{t === 'todos' ? 'Todos' : TIPO_CORTO[t] ?? t}</button>)}
+          envios.datos.length ? (
+            <>
+              <div className="rep-subbar">
+                <span className={filtrosHist ? 'filtro-activo' : undefined}>
+                  <DropdownMenu
+                    button={{
+                      label: filtrosHist ? `Filtrar (${filtrosHist})` : 'Filtrar',
+                      size: 'sm',
+                      variant: filtrosHist ? 'primary' : 'secondary',
+                    }}
+                    menuWidth={210}
+                    footer={
+                      filtrosHist ? (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 6px' }}>
+                          <Button variant="ghost" size="sm" label="Limpiar filtros" onClick={() => ir({ ftipo: null, festado: null })} />
+                        </div>
+                      ) : undefined
+                    }
+                  >
+                    <DropdownMenuSubMenu label={fTipo !== 'todos' ? 'Tipo (1)' : 'Tipo'} menuWidth={230}>
+                      {tiposHist.length ? (
+                        tiposHist.map((t) => (
+                          <DropdownMenuCheckboxItem
+                            key={t}
+                            label={TIPO_CORTO[t] ?? t}
+                            value={fTipo === t}
+                            onChange={(checked) => ir({ ftipo: checked ? t : null })}
+                          />
+                        ))
+                      ) : (
+                        <DropdownMenuItem label="Sin tipos" isDisabled />
+                      )}
+                    </DropdownMenuSubMenu>
+                    <DropdownMenuSubMenu label={fEst !== 'todos' ? 'Estado (1)' : 'Estado'} menuWidth={230}>
+                      {estadosHist.length ? (
+                        estadosHist.map((s) => (
+                          <DropdownMenuCheckboxItem
+                            key={s}
+                            label={s}
+                            value={fEst === s}
+                            onChange={(checked) => ir({ festado: checked ? s : null })}
+                          />
+                        ))
+                      ) : (
+                        <DropdownMenuItem label="Sin estados" isDisabled />
+                      )}
+                    </DropdownMenuSubMenu>
+                  </DropdownMenu>
+                </span>
+
+                {filtrosHist > 0 ? (
+                  <div className="rep-chips" aria-label="Filtros activos">
+                    {fTipo !== 'todos' ? (
+                      <button type="button" className="rep-chip" onClick={() => ir({ ftipo: null })} title="Quitar filtro">
+                        <span className="mu">Tipo:</span> {TIPO_CORTO[fTipo] ?? fTipo} <span aria-hidden="true">×</span>
+                      </button>
+                    ) : null}
+                    {fEst !== 'todos' ? (
+                      <button type="button" className="rep-chip" onClick={() => ir({ festado: null })} title="Quitar filtro">
+                        <span className="mu">Estado:</span> {fEst} <span aria-hidden="true">×</span>
+                      </button>
+                    ) : null}
+                    <Button variant="ghost" size="sm" label="Limpiar" onClick={() => ir({ ftipo: null, festado: null })} />
                   </div>
-                  <div className="seg" role="group" aria-label="Filtrar por estado">
-                    {['todos', ...estadosHist].map((t) => <button key={t} type="button" className="pill" aria-pressed={fEst === t} onClick={() => ir({ festado: t === 'todos' ? null : t })}>{t === 'todos' ? 'Todos' : t}</button>)}
+                ) : null}
+
+                <span className="rep-subbar-count">{hist.length} de {envios.datos.length} reportes</span>
+              </div>
+
+              <div className="rep-body">
+                {hist.length ? (
+                  <div className="rep-table-wrap">
+                    <table className="rep-table hist-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Reporte</th>
+                          <th scope="col">Periodo cubierto</th>
+                          <th scope="col">Generado</th>
+                          <th scope="col">Enviado</th>
+                          <th scope="col">Entregados</th>
+                          <th scope="col">Estado</th>
+                          <th scope="col">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {hist.map((e) => {
+                          const conDoc = !!e.contenido?.secciones?.length;
+                          const accion = e.estado === 'En revisión' ? ['Aprobar', () => aprobar(e)] as const
+                            : e.estado === 'Borrador' ? ['Enviar', () => aprobar(e)] as const
+                              : e.estado === 'Pendiente de envío' ? ['Quitar de cola', () => sacarDeCola(e)] as const
+                                : ['Reenviar', () => reenviar(e)] as const;
+                          return (
+                            <tr key={e.id}>
+                              <td>
+                                <div className="rep-cell-main">
+                                  <button type="button" className="rep-link-title" onClick={() => ir({ envio: e.id })}>{e.titulo ?? 'Reporte sin título'}</button>
+                                  <span className="rep-cell-sub">{tipoDe(e)}</span>
+                                </div>
+                              </td>
+                              <td className="rep-cell-val">{periodoEnvio(e.periodo_inicio, e.periodo_fin, zona)}</td>
+                              <td className="rep-cell-val">{momento(e.generado_en, hoy, zona)}</td>
+                              <td className="rep-cell-val">{e.enviado_en ? momento(e.enviado_en, hoy, zona) : 'Sin enviar'}</td>
+                              <td>
+                                <div className="rep-cell-main" style={{ minWidth: 96 }}>
+                                  <span className="rep-cell-strong">{e.entregados ?? 0} de {e.destinatarios ?? 0}</span>
+                                  {e.extra?.nota ? <span className="rep-cell-sub">{e.extra.nota}</span> : null}
+                                </div>
+                              </td>
+                              <td>
+                                {e.estado === 'Pendiente de envío' ? (
+                                  <Badge variant="warning" label="Pendiente de envío" />
+                                ) : (
+                                  <span className="rep-status">
+                                    <StatusDot variant={DOT_ENVIO[e.estado] ?? 'neutral'} label={e.estado} />
+                                    <span>{e.estado}</span>
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                <div className="rep-acts">
+                                  <Button variant="ghost" size="sm" label={conDoc ? 'Ver' : 'Detalle'} onClick={() => ir({ envio: e.id })} />
+                                  {puedeEditar ? (
+                                    <Button variant="ghost" size="sm" label={accion[0]} isDisabled={!!ocupado} onClick={accion[1]} />
+                                  ) : null}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
-                  <span className="mu sp">{hist.length} de {envios.datos.length} reportes</span>
-                </div>
-                <div className="tw"><div>
-                  <table style={{ minWidth: 1010 }}>
-                    <thead><tr><th scope="col">Reporte</th><th scope="col">Periodo cubierto</th><th scope="col">Generado</th><th scope="col">Enviado</th><th scope="col">Entregados</th><th scope="col">Estado</th><th scope="col" className="r">Acciones</th></tr></thead>
-                    <tbody>
-                      {hist.map((e) => {
-                        const conDoc = !!e.contenido?.secciones?.length;
-                        const accion = e.estado === 'En revisión' ? ['Aprobar', () => aprobar(e)] as const
-                          : e.estado === 'Borrador' ? ['Enviar', () => aprobar(e)] as const
-                            : e.estado === 'Pendiente de envío' ? ['Sacar de la cola', () => sacarDeCola(e)] as const
-                              : ['Volver a poner en cola', () => reenviar(e)] as const;
-                        return (
-                          <tr key={e.id}>
-                            <td><div className="gr"><button type="button" className="lkb tl" style={{ textAlign: 'left' }} onClick={() => ir({ envio: e.id })}>{e.titulo ?? 'Reporte sin título'}</button><span className="mu">{tipoDe(e)}</span></div></td>
-                            <td className="sm">{periodoEnvio(e.periodo_inicio, e.periodo_fin, zona)}</td>
-                            <td className="sm" style={{ whiteSpace: 'nowrap' }}>{momento(e.generado_en, hoy, zona)}</td>
-                            <td className="sm" style={{ whiteSpace: 'nowrap' }}>{e.enviado_en ? momento(e.enviado_en, hoy, zona) : 'Sin enviar'}</td>
-                            <td><div className="gr"><span className="b">{e.entregados ?? 0} de {e.destinatarios ?? 0}</span>{e.extra?.nota ? <span className="mu">{e.extra.nota}</span> : null}</div></td>
-                            <td><span className={ESTADO_ENVIO[e.estado] ?? 'chip watch'}>{e.estado}</span></td>
-                            <td className="r">
-                              <div style={{ display: 'inline-flex', gap: 14, whiteSpace: 'nowrap' }}>
-                                <button type="button" className="lkb" onClick={() => ir({ envio: e.id })}>{conDoc ? 'Ver' : 'Detalle'}</button>
-                                {puedeEditar ? <button type="button" className="lkb" disabled={!!ocupado} onClick={accion[1]}>{accion[0]}</button> : null}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                  {!hist.length ? <p className="mu" style={{ padding: '20px 16px' }}>Ningún reporte coincide con estos filtros.</p> : null}
-                </div>
-                <p className="mu note">"Entregados" cuenta destinatarios que recibieron el reporte, no aperturas. Los envíos pendientes esperan en cola: el envío por correo todavía no está conectado. En un envío parcial o fallido, "Volver a poner en cola" incluye solo a quienes no lo recibieron.</p>
-              </>
-            ) : (
-              <Vacio titulo="Todavía no hay envíos">Cada vez que un reporte se genere o se ponga en cola aparecerá aquí.</Vacio>
-            )}
-          </div>
+                ) : (
+                  <div className="rep-empty">
+                    <EmptyState
+                      isCompact
+                      title="Sin coincidencias"
+                      description="Ningún reporte coincide con estos filtros."
+                      actions={<Button variant="secondary" size="sm" label="Limpiar filtros" onClick={() => ir({ ftipo: null, festado: null })} />}
+                    />
+                  </div>
+                )}
+
+                <p className="rep-note">"Entregados" cuenta destinatarios que recibieron el reporte, no aperturas. Los envíos pendientes esperan en cola: el envío por correo todavía no está conectado. En un envío parcial o fallido, "Volver a poner en cola" incluye solo a quienes no lo recibieron.</p>
+              </div>
+            </>
+          ) : (
+            <div className="rep-empty">
+              <EmptyState
+                title="Todavía no hay envíos"
+                description="Cada vez que un reporte se genere o se ponga en cola aparecerá aquí."
+              />
+            </div>
+          )
         ) : null}
 
         {tab === 'plant' ? (
-          <div className="col fade">
+          <div className="rep-body">
             {plantillas.datos.length ? (
-              <div className="row" style={{ alignItems: 'stretch' }}>
-                {plantillas.datos.map((p) => (
-                  <section className="card" key={p.id} aria-label={`Plantilla: ${p.nombre}`} style={{ flex: '1 1 220px', minWidth: 0 }}>
-                    <div className="ch" style={{ alignItems: 'center' }}><h2>{p.nombre}</h2>{p.etiqueta ? <span className={p.etiqueta === 'Base' ? 'chip watch' : p.etiqueta === 'Tuya' ? 'chip live' : 'chip ring'}>{p.etiqueta}</span> : null}</div>
-                    {p.descripcion ? <p className="mu">{p.descripcion}</p> : null}
-                    <ol className="secs">{(p.secciones as SeccionCfg[]).map((s) => <li key={s.id}>{s.titulo}</li>)}</ol>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 'auto' }}>
-                      {puedeEditar ? <button type="button" className="btn bg" onClick={() => ir({ ver: 'nuevo', plantilla: p.id })}>Usar plantilla</button> : null}
-                      <span className="mu">{metaPlantilla(p)}</span>
-                    </div>
-                  </section>
-                ))}
+              <div className="rep-table-wrap">
+                <table className="rep-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Plantilla</th>
+                      <th scope="col">Secciones</th>
+                      <th scope="col">Uso</th>
+                      <th scope="col" className="r">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {plantillas.datos.map((p) => (
+                      <tr key={p.id}>
+                        <td>
+                          <div className="rep-cell-main">
+                            <div className="rep-cell-title-row">
+                              <span className="rep-cell-strong">{p.nombre}</span>
+                              {p.etiqueta ? <span className="rep-tpl-tag">{p.etiqueta}</span> : null}
+                            </div>
+                            {p.descripcion ? <span className="rep-cell-sub">{p.descripcion}</span> : null}
+                          </div>
+                        </td>
+                        <td>
+                          <ol className="secs">{(p.secciones as SeccionCfg[]).map((s) => <li key={s.id}>{s.titulo}</li>)}</ol>
+                        </td>
+                        <td className="rep-cell-val" style={{ whiteSpace: 'nowrap' }}>{metaPlantilla(p)}</td>
+                        <td className="r">
+                          {puedeEditar ? (
+                            <Button variant="secondary" size="sm" label="Usar plantilla" onClick={() => ir({ ver: 'nuevo', plantilla: p.id })} />
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             ) : (
-              <Vacio titulo="Todavía no hay plantillas">
-                {puedeEditar ? <>Arma un reporte y usa "Guardar como plantilla". <button type="button" className="lkb" onClick={() => ir({ ver: 'nuevo' })}>Crear un reporte</button></> : 'Las plantillas del equipo aparecerán aquí.'}
-              </Vacio>
+              <div className="rep-empty">
+                <EmptyState
+                  title="Todavía no hay plantillas"
+                  description={puedeEditar ? 'Arma un reporte y usa "Guardar como plantilla".' : 'Las plantillas del equipo aparecerán aquí.'}
+                  actions={puedeEditar ? (
+                    <span className="wana-primary-btn">
+                      <Button variant="primary" size="sm" label="Crear un reporte" onClick={() => ir({ ver: 'nuevo' })} />
+                    </span>
+                  ) : undefined}
+                />
+              </div>
             )}
-            <p className="mu note">Ninguna plantilla incluye valor monetario de medios: la cobertura se cuenta por medio y por tono. Las plantillas y las listas de destinatarios son de esta campaña y no se comparten con otras.</p>
+            <p className="rep-note">Ninguna plantilla incluye valor monetario de medios: la cobertura se cuenta por medio y por tono. Las plantillas y las listas de destinatarios son de esta campaña y no se comparten con otras.</p>
           </div>
         ) : null}
-        {!puedeEditar ? <p className="mu note">Tu rol en esta campaña permite ver y descargar reportes, no programarlos ni enviarlos.</p> : null}
+
+        {!puedeEditar ? (
+          <p className="rep-role-note">Tu rol en esta campaña permite ver y descargar reportes, no programarlos ni enviarlos.</p>
+        ) : null}
       </main>
     </Carga>
   );

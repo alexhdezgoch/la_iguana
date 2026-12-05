@@ -1,5 +1,6 @@
 // Derivados de Temas y narrativas: ventanas de días, conteos por ventana y canal, nombres cortos.
 // Nada de datos aquí: todo sale de las filas que recibe.
+import type { StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import { aFecha, corto, diasEntre, num } from '../../lib/formato';
 import type { Evento, FiguraCampana, Json, Narrativa, SerieDiaria } from '../../lib/tipos';
 
@@ -120,15 +121,15 @@ export function figuraDeNarrativa(n: Narrativa, figs: Map<string, FiguraCampana>
 /** % de las menciones de la figura que caen en la narrativa (derivado de los cortes de 30 días). */
 export function pctDeFigura(n: Narrativa, figs: Map<string, FiguraCampana>): number | null {
   const f = n.figura_id ? figs.get(n.figura_id) : undefined;
-  if (!f || !f.menciones) return null;
+  if (!f || !f.menciones || n.menciones > f.menciones) return null;
   return (n.menciones / f.menciones) * 100;
 }
 
-export const DIR: Record<string, { texto: string; cls: string }> = {
-  Favorable: { texto: 'Favorable', cls: 'chip fav' },
-  Desfavorable: { texto: 'Desfavorable', cls: 'chip unf' },
-  'Sin dirección': { texto: 'Sin dirección', cls: 'chip watch' },
-  Posicionamiento: { texto: 'Posicionamiento', cls: 'chip ring' },
+export const DIR: Record<string, { texto: string; cls: string; dot: StatusDotVariant }> = {
+  Favorable: { texto: 'Favorable', cls: 'chip fav', dot: 'success' },
+  Desfavorable: { texto: 'Desfavorable', cls: 'chip unf', dot: 'error' },
+  'Sin dirección': { texto: 'Sin dirección', cls: 'chip watch', dot: 'neutral' },
+  Posicionamiento: { texto: 'Posicionamiento', cls: 'chip ring', dot: 'neutral' },
 };
 export const TEND: Record<string, string> = { Emergente: 'chip warn', 'En aumento': 'chip ring', Estable: 'chip watch', 'A la baja': 'chip watch' };
 

@@ -1,4 +1,9 @@
 // Un envío del historial: la copia guardada del documento (reporte_envios.contenido) y su estado de entrega.
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { Divider } from '@astryxdesign/core/Divider';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { hoyDe, useCampana, useRol } from '../../shell/Campana';
 import { useSesion } from '../../shell/Sesion';
 import { useAcciones } from '../../shell/Acciones';
@@ -6,7 +11,17 @@ import { useNombres, useTabla } from '../../lib/hooks';
 import type { Persona, Reporte, ReporteEnvio } from '../../lib/tipos';
 import { Documento, imprimir, paginas } from '../../lib/reportes/DocumentoVista';
 import type { Contenido } from '../../lib/reportes/documento';
-import { COLA, ESTADO_ENVIO, marcaDe, momento, periodoEnvio, pieDe } from './util';
+import { COLA, marcaDe, momento, periodoEnvio, pieDe } from './util';
+
+const DOT_ENVIO: Record<string, 'success' | 'warning' | 'error' | 'neutral'> = {
+  Entregado: 'success',
+  Enviado: 'success',
+  'Envío parcial': 'warning',
+  'En revisión': 'warning',
+  'Pendiente de envío': 'warning',
+  Borrador: 'neutral',
+  Fallido: 'error',
+};
 
 export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, ocupado }: {
   envio: ReporteEnvio | null; reporte: Reporte | null; volver: () => void; editar: (id: string) => void;
@@ -23,13 +38,32 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
   const { nombres } = useNombres();
 
   const atras = (
-    <button type="button" className="lkb" onClick={volver} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start' }}>
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>Volver a reportes
-    </button>
+    <Button
+      variant="ghost"
+      size="sm"
+      label="Reportes"
+      icon={<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>}
+      onClick={volver}
+    />
   );
+
   if (!envio) {
-    return <main className="page pg-reportes"><div className="ph"><div>{atras}<h1>Envío no disponible</h1><p className="mu">Puede que se haya borrado o que tu rol no lo vea.</p></div></div></main>;
+    return (
+      <main className="page pg-reportes">
+        <header className="rep-bar">
+          <div className="rep-bar-left">{atras}</div>
+        </header>
+        <div className="rep-empty">
+          <EmptyState
+            title="Envío no disponible"
+            description="Puede que se haya borrado o que tu rol no lo vea."
+            actions={<Button variant="secondary" size="sm" label="Volver a reportes" onClick={volver} />}
+          />
+        </div>
+      </main>
+    );
   }
+
   const contenido = envio.contenido as Contenido;
   const conDoc = !!contenido?.secciones?.length;
   const pags = conDoc ? paginas(contenido) : [];
@@ -52,39 +86,90 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
 
   return (
     <main className="page pg-reportes">
-      <div className="ph">
-        <div>
+      <header className="rep-bar">
+        <div className="rep-bar-left">
           {atras}
-          <h1>{envio.titulo ?? reporte?.nombre ?? 'Reporte'}</h1>
-          <p className="mu">{reporte?.tipo ?? 'Reporte'} · {conDoc ? `${pags.length} ${pags.length === 1 ? 'página' : 'páginas'}` : 'sin copia del documento'}</p>
+          <span className="rep-dot-sep">/</span>
+          <h1 className="rep-h1">{envio.titulo ?? reporte?.nombre ?? 'Reporte'}</h1>
+          <span className="rep-pulse">
+            {reporte?.tipo ?? 'Reporte'}
+            <span className="rep-dot-sep">·</span>
+            {conDoc ? `${pags.length} ${pags.length === 1 ? 'página' : 'páginas'}` : 'sin copia del documento'}
+          </span>
         </div>
-        <div className="acts" style={{ alignItems: 'center' }}>
+
+        <div className="rep-bar-right">
           {conDoc ? (
-            <button type="button" className="btn bg" onClick={() => { if (!imprimir({ contenido, marca, pie })) aviso('El navegador bloqueó la ventana de impresión. Permite ventanas emergentes para este sitio.'); }}>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>Descargar PDF
-            </button>
+            <Button
+              variant="secondary"
+              size="sm"
+              label="Descargar PDF"
+              icon={<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>}
+              onClick={() => { if (!imprimir({ contenido, marca, pie })) aviso('El navegador bloqueó la ventana de impresión. Permite ventanas emergentes para este sitio.'); }}
+            />
           ) : null}
-          {accion ? <button type="button" className="btn bp" disabled={!!ocupado} onClick={accion.f}>{accion.t}</button> : null}
+          {accion ? (
+            <span className="wana-primary-btn">
+              <Button variant="primary" size="sm" label={accion.t} isDisabled={!!ocupado} onClick={accion.f} />
+            </span>
+          ) : null}
         </div>
-      </div>
-      <div className="row fade">
-        <section className="card" style={{ flex: '1 1 200px', minWidth: 0, gap: 10 }}>
-          <div className="ch"><h2>Envío</h2><span className={ESTADO_ENVIO[envio.estado] ?? 'chip watch'}>{envio.estado}</span></div>
-          <div className="list">
-            {facts.map(([l, v]) => <div className="li" key={l} style={{ alignItems: 'baseline', padding: '8px 0' }}><span className="mu" style={{ flex: '0 0 96px' }}>{l}</span><span className="sm" style={{ flex: 1, minWidth: 0 }}>{v}</span></div>)}
+      </header>
+
+      <div className="rep-envio-grid">
+        <aside className="rep-pane rep-pane-left" aria-label="Detalle del envío">
+          <div className="rep-pane-head">
+            <h2 className="rep-pane-title">Envío</h2>
+            {envio.estado === 'Pendiente de envío' ? (
+              <Badge variant="warning" label="Pendiente de envío" />
+            ) : (
+              <span className="rep-status">
+                <StatusDot variant={DOT_ENVIO[envio.estado] ?? 'neutral'} label={envio.estado} />
+                <span>{envio.estado}</span>
+              </span>
+            )}
           </div>
-          {envio.estado === 'Pendiente de envío' ? <p className="mu">{COLA}</p> : null}
+
+          <dl className="rep-kv">
+            {facts.map(([l, v]) => (
+              <div className="rep-kv-row" key={l}>
+                <dt>{l}</dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+          </dl>
+
+          {envio.estado === 'Pendiente de envío' ? <p className="rep-note">{COLA}</p> : null}
+
           {conDoc ? (
             <>
-              <h2 style={{ paddingTop: 6 }}>Secciones</h2>
-              <ol className="secs">{contenido.secciones!.map((s) => <li key={s.id}>{s.titulo}</li>)}</ol>
+              <Divider />
+              <div className="rep-pane-sec">
+                <h2 className="rep-pane-title">Secciones</h2>
+                <ol className="secs">{contenido.secciones!.map((s) => <li key={s.id}>{s.titulo}</li>)}</ol>
+              </div>
             </>
           ) : null}
-          {reporte ? <div><button type="button" className="btn bg" onClick={() => editar(reporte.id)}>{puedeEditar ? 'Editar el reporte' : 'Ver el reporte'}</button></div> : null}
-        </section>
-        <section className="card pv" aria-label={envio.enviado_en ? "Documento enviado" : "Copia guardada del documento"} style={{ flex: '3 1 400px', minWidth: 0 }}>
+
+          {reporte ? (
+            <>
+              <Divider />
+              <div>
+                <Button variant="secondary" size="sm" label={puedeEditar ? 'Editar el reporte' : 'Ver el reporte'} onClick={() => editar(reporte.id)} />
+              </div>
+            </>
+          ) : null}
+        </aside>
+
+        <section className="rep-pv" aria-label={envio.enviado_en ? 'Documento enviado' : 'Copia guardada del documento'}>
           {conDoc ? <Documento contenido={contenido} marca={marca} pie={pie} /> : (
-            <p className="mu" style={{ padding: '40px 0', maxWidth: 420, textAlign: 'center' }}>Este envío no guardó una copia del documento. Los envíos que se pongan en cola desde aquí guardan su copia.</p>
+            <div className="rep-empty">
+              <EmptyState
+                isCompact
+                title="Sin copia guardada"
+                description="Este envío no guardó una copia del documento. Los envíos que se pongan en cola desde aquí guardan su copia."
+              />
+            </div>
           )}
           {conDoc ? <p className="mu" style={{ textAlign: 'center', maxWidth: 560 }}>Copia guardada del documento tal como se generó.</p> : null}
         </section>
