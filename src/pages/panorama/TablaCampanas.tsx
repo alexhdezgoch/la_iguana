@@ -124,7 +124,7 @@ export function TablaCampanas({
                         <Link className="pn-pend-lk" to={`${base}/alertas`}>
                           <StatusDot
                             variant={sev === 'Alta' ? 'error' : 'warning'}
-                            label={`${abiertas} alertas`}
+                            label={`${abiertas} ${abiertas === 1 ? 'alerta' : 'alertas'}`}
                           />
                           <span>{abiertas} {abiertas === 1 ? 'alerta' : 'alertas'}</span>
                         </Link>

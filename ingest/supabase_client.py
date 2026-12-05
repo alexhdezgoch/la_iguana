@@ -70,6 +70,37 @@ class SupabaseClient:
         res = self._request("GET", table, params=params)
         return res if isinstance(res, list) else []
 
+    def select_all(
+        self,
+        table: str,
+        params: dict[str, str] | None = None,
+        page_size: int = 1000,
+        max_rows: int = 50000,
+        select: str = "*",
+    ) -> list[dict[str, Any]]:
+        """Paginate through PostgREST GET responses beyond the 1,000-row cap."""
+        if page_size <= 0 or max_rows <= 0:
+            return []
+        base_params: dict[str, str] = {"select": select}
+        if params:
+            base_params.update(params)
+        rows: list[dict[str, Any]] = []
+        offset = 0
+        while len(rows) < max_rows:
+            batch_limit = min(page_size, max_rows - len(rows))
+            page_params = dict(base_params)
+            page_params["limit"] = str(batch_limit)
+            page_params["offset"] = str(offset)
+            res = self._request("GET", table, params=page_params)
+            page = res if isinstance(res, list) else []
+            if not page:
+                break
+            rows.extend(page)
+            if len(page) < batch_limit:
+                break
+            offset += len(page)
+        return rows
+
     def insert(self, table: str, rows: list[dict[str, Any]] | dict[str, Any], returning: bool = True) -> list[dict[str, Any]]:
         payload = rows if isinstance(rows, list) else [rows]
         if not payload:

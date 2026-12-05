@@ -191,7 +191,7 @@ export function Periodo({ panel, cerrar }: { panel: Panel; cerrar: () => void })
               <>
                 <div className="pe-hr" />
                 <div className="pe-ps">Otros rangos · sin cifras guardadas todavía</div>
-                {sinCifras.map((o) => opcion(o, false, () => sinDatos(o.texto), 'sin datos'))}
+                {sinCifras.map((o) => opcion({ ...o, inactiva: true }, false, () => sinDatos(o.texto), 'sin datos'))}
               </>
             ) : null}
 
@@ -199,7 +199,7 @@ export function Periodo({ panel, cerrar }: { panel: Panel; cerrar: () => void })
               <>
                 <div className="pe-hr" />
                 <div className="pe-ps">Fases de la campaña · sin cifras guardadas todavía</div>
-                {opFases.map((o) => opcion(o, false, () => sinDatos(o.texto), o.inactiva ? undefined : 'sin datos'))}
+                {opFases.map((o) => opcion({ ...o, inactiva: true }, false, () => sinDatos(o.texto), o.inactiva ? undefined : 'sin datos'))}
               </>
             ) : null}
 

@@ -76,6 +76,17 @@ def _sentiment_percentages(fav: int, neu: int, desf: int) -> tuple[int, int, int
     return fav_pct, neu_pct, desf_pct, fav_pct - desf_pct
 
 
+def _select_all(
+    sb: Any,
+    table: str,
+    filters: dict[str, str],
+    fallback_limit: int = 10000,
+) -> list[dict[str, Any]]:
+    if hasattr(sb, "select_all"):
+        return sb.select_all(table, filters)
+    return sb.select(table, filters, limit=fallback_limit)
+
+
 def recompute_rollups(
     sb: SupabaseClient,
     ctx: CampaignContext,
@@ -88,14 +99,15 @@ def recompute_rollups(
     since_utc = now_utc - timedelta(days=period_days)
     periodo = f"{period_days}d"
 
-    mentions = sb.select(
+    mentions = _select_all(
+        sb,
         "menciones",
         {
             "campana_id": f"eq.{ctx.campana_id}",
             "estado": "eq.Procesada",
             "publicada_en": f"gte.{since_utc.isoformat()}",
         },
-        limit=10000,
+        fallback_limit=10000,
     )
 
     # Also filter in Python in case a mock or client didn't evaluate gte.
@@ -106,10 +118,11 @@ def recompute_rollups(
             continue
         window_mentions.append(m)
 
-    mf_rows = sb.select(
+    mf_rows = _select_all(
+        sb,
         "mencion_figuras",
         {"campana_id": f"eq.{ctx.campana_id}"},
-        limit=20000,
+        fallback_limit=20000,
     )
     mf_by_mention: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for mf in mf_rows:
@@ -268,16 +281,14 @@ def recompute_rollups(
                     on_conflict="campana_id,entidad,entidad_id,fecha",
                     returning=False,
                 )
-        try:
-            hoy_ccs = ref_now.astimezone(CARACAS_TZ).date()
+        if hasattr(sb, "update"):
+            hoy_ccs = now_utc.astimezone(CARACAS_TZ).date()
             ini_ccs = hoy_ccs - timedelta(days=max(0, period_days - 1))
             sb.update(
                 "campanas",
                 {"id": f"eq.{ctx.campana_id}"},
                 {"periodo_inicio": ini_ccs.isoformat(), "periodo_fin": hoy_ccs.isoformat()},
             )
-        except Exception:
-            pass
 
     return {
         "campana_id": ctx.campana_id,
@@ -341,6 +352,26 @@ if __name__ == "__main__":
                     dest.append(dict(item))
                     out.append(dict(item))
             return out if returning else []
+
+        def update(
+            self,
+            table: str,
+            filters: dict[str, str],
+            patch: dict[str, Any],
+        ) -> list[dict[str, Any]]:
+            if table not in self.tables:
+                return []
+            updated: list[dict[str, Any]] = []
+            for row in self.tables[table]:
+                match = True
+                for col, expr in (filters or {}).items():
+                    if expr.startswith("eq.") and str(row.get(col)) != expr[3:]:
+                        match = False
+                        break
+                if match:
+                    row.update(patch)
+                    updated.append(dict(row))
+            return updated
 
     ref_now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
     ctx_mock = CampaignContext(
@@ -428,6 +459,14 @@ if __name__ == "__main__":
                 {"campana_id": "camp-1", "mencion_id": "m-1", "figura_id": "fig-mcm", "sentimiento": "Desfavorable", "sentimiento_manual": "Favorable"},
                 {"campana_id": "camp-1", "mencion_id": "m-1", "figura_id": "fig-dr", "sentimiento": "Desfavorable", "sentimiento_manual": None},
             ],
+            "campanas": [
+                {
+                    "id": "camp-1",
+                    "nombre": "Presidenciales",
+                    "periodo_inicio": "2026-10-01",
+                    "periodo_fin": "2026-10-31",
+                }
+            ],
             "figura_metricas": [],
             "series_diarias": [],
         }
@@ -458,5 +497,9 @@ if __name__ == "__main__":
 
     entidades = {r["entidad"] for r in mock_sb.tables["series_diarias"]}
     assert entidades == {"campana", "figura", "tema", "evento"}
+
+    camp_row = mock_sb.tables["campanas"][0]
+    assert camp_row["periodo_inicio"] == "2026-11-01", camp_row
+    assert camp_row["periodo_fin"] == "2026-11-30", camp_row
 
     print("rollup.py self-test OK:", json.dumps(result, ensure_ascii=False))

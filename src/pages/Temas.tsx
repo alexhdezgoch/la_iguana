@@ -399,7 +399,7 @@ export default function Temas() {
             <div className="t-seg">
               <span className="t-seg-label">Mayor alza desfavorable</span>
               <span className="t-seg-val">—</span>
-              <span className="t-seg-sub">Ninguna narrativa desfavorable creció en 24 h</span>
+              <span className="t-seg-sub">Ninguna narrativa desfavorable creció en 24&nbsp;h</span>
             </div>
           )}
         </section>

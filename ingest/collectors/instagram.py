@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -45,6 +46,19 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+_TRANSIENT_HTTP = {429, 495, 500, 502, 503, 504}
+_DATA_PAYLOAD_KEYS = ("posts", "top_posts", "recent_posts", "pk", "id")
+
+
+def _has_usable_ed_data(body: Any) -> bool:
+    if not isinstance(body, dict):
+        return False
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return False
+    return any(bool(data.get(k)) for k in _DATA_PAYLOAD_KEYS)
+
+
 def _ed_get(
     endpoint: str,
     params: dict[str, Any],
@@ -67,19 +81,35 @@ def _ed_get(
                 payload = json.loads(resp.read().decode("utf-8"))
                 if not isinstance(payload, dict):
                     return {}, units
+                if payload.get("data") is None and payload.get("detail"):
+                    raise _EDRequestError(
+                        f"EnsembleData error on {endpoint}: {str(payload.get('detail'))[:160]}"
+                    )
                 return payload, units
         except urllib.error.HTTPError as exc:
             units = _parse_units(exc.headers.get("units_charged") if exc.headers else None)
             try:
-                body = json.loads(exc.read().decode("utf-8"))
+                raw_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                raw_body = ""
+            try:
+                body = json.loads(raw_body)
             except Exception:
                 body = {}
-            if isinstance(body, dict) and "data" in body:
+            if _has_usable_ed_data(body):
                 return body, units
-            detail = body.get("detail") if isinstance(body, dict) else ""
-            raise _EDRequestError(
-                f"EnsembleData HTTP {exc.code} on {endpoint}: {str(detail)[:120]}"
-            ) from None
+            detail = ""
+            if isinstance(body, dict):
+                detail = str(body.get("detail") or body.get("message") or body.get("error") or "")
+            if not detail:
+                detail = clean_whitespace(raw_body)
+            last_err = _EDRequestError(
+                f"EnsembleData HTTP {exc.code} on {endpoint}: {detail[:160]}"
+            )
+            if exc.code in _TRANSIENT_HTTP and attempt < max_retries - 1:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise last_err from None
         except urllib.error.URLError as exc:
             last_err = _EDRequestError(f"EnsembleData network error on {endpoint}: {exc.reason}")
             if attempt < max_retries - 1:
@@ -240,6 +270,8 @@ def collect_instagram(
     max_pages = max(1, min(10, (max_items + 9) // 10))
 
     records: dict[str, MentionRecord] = {}
+    errors: list[str] = []
+    success_calls = 0
 
     # 1. Account posts for each tracked Instagram handle
     for handle in handles:
@@ -251,11 +283,16 @@ def collect_instagram(
                 {"username": handle.lower()},
                 token,
             )
-        except _EDRequestError:
+        except _EDRequestError as exc:
+            msg = f"@{handle} user_info: {exc}"
+            errors.append(msg)
+            print(f"[instagram] {msg}", file=sys.stderr)
             continue
         _record_spend(cfg, info_units, f"ig user_info @{handle}")
 
         user_data = info_payload.get("data") if isinstance(info_payload.get("data"), dict) else {}
+        if user_data:
+            success_calls += 1
         uid = str(user_data.get("pk") or user_data.get("id") or "")
         if not uid.isdigit():
             continue
@@ -274,11 +311,16 @@ def collect_instagram(
                 params["start_cursor"] = cursor
             try:
                 page_payload, page_units = fetcher("/instagram/user/posts", params, token)
-            except _EDRequestError:
+            except _EDRequestError as exc:
+                msg = f"@{handle} user_posts: {exc}"
+                errors.append(msg)
+                print(f"[instagram] {msg}", file=sys.stderr)
                 break
             _record_spend(cfg, page_units, f"ig user_posts @{handle}")
 
             data = page_payload.get("data") if isinstance(page_payload.get("data"), dict) else {}
+            if isinstance(page_payload.get("data"), dict):
+                success_calls += 1
             posts = data.get("posts") or []
             if not posts:
                 break
@@ -337,14 +379,32 @@ def collect_instagram(
                 params["cursor"] = cursor
             try:
                 page_payload, page_units = fetcher("/instagram/hashtag/posts", params, token)
-            except _EDRequestError:
+            except _EDRequestError as exc:
+                msg = f"#{slug} hashtag_posts: {exc}"
+                errors.append(msg)
+                print(f"[instagram] {msg}", file=sys.stderr)
                 break
             _record_spend(cfg, page_units, f"ig hashtag #{slug}")
 
             data = page_payload.get("data") if isinstance(page_payload.get("data"), dict) else {}
-            items = list(data.get("top_posts") or []) + list(data.get("recent_posts") or [])
+            if isinstance(page_payload.get("data"), dict):
+                success_calls += 1
+            top_posts = list(data.get("top_posts") or [])
+            recent_posts = list(data.get("recent_posts") or [])
+            items = top_posts + recent_posts
             if not items:
                 break
+
+            recent_times: list[int] = []
+            for item in recent_posts:
+                node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
+                if isinstance(node, dict):
+                    ts = node.get("taken_at_timestamp") or node.get("taken_at")
+                    if ts:
+                        try:
+                            recent_times.append(int(ts))
+                        except (TypeError, ValueError):
+                            pass
 
             for item in items:
                 node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
@@ -371,8 +431,13 @@ def collect_instagram(
                     break
 
             cursor = data.get("nextCursor") or ""
-            if not cursor:
+            if not cursor or (recent_times and all(t < since_ts for t in recent_times)):
                 break
+
+    if success_calls == 0 and errors:
+        raise RuntimeError(
+            f"EnsembleData Instagram failed on all {len(errors)} requests (first: {errors[0]})"
+        )
 
     out = sorted(records.values(), key=lambda r: r.publicada_en)
     return out
@@ -523,4 +588,28 @@ if __name__ == "__main__":
 
     assert len(live_cfg.spend.ledger) == 3
     assert live_cfg.spend.spent_usd > 0
+
+    # Total failure must surface RuntimeError instead of silently returning []
+    def _failing_fetcher(endpoint: str, _params: dict[str, Any], _token: str) -> tuple[dict[str, Any], int]:
+        raise _EDRequestError(f"EnsembleData HTTP 493 on {endpoint}: out of units")
+
+    fail_cfg = RunConfig(
+        campana_id="camp-test-ig",
+        since=since,
+        until=now,
+        max_items_per_query=10,
+        dry_run=False,
+        spend=SpendGuard(max_usd=1.0),
+    )
+    try:
+        collect_instagram(mock_ctx, fail_cfg, _fetcher=_failing_fetcher)
+        raise AssertionError("Expected RuntimeError when all Instagram requests fail")
+    except RuntimeError as exc:
+        assert "HTTP 493" in str(exc)
+    assert fail_cfg.spend.spent_usd == 0.0
+
+    # Null data payload check
+    assert not _has_usable_ed_data({"data": None, "detail": "rate limited"})
+    assert _has_usable_ed_data({"data": {"recent_posts": [{"node": {}}]}})
+
     print(f"instagram self-test OK: {len(results)} mentions, ${live_cfg.spend.spent_usd:.5f} recorded")

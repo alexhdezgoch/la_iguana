@@ -98,7 +98,7 @@ export default function Alertas() {
               size="sm"
             >
               <SegmentedControlItem value="bandeja" label={`Bandeja · ${abiertas}`} />
-              <SegmentedControlItem value="reglas" label={`Reglas · ${activas}`} />
+              <SegmentedControlItem value="reglas" label={`Reglas · ${reglas.datos.length}`} />
             </SegmentedControl>
 
             {puedeEditar ? (

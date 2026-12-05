@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -27,7 +29,9 @@ ESTIMATED_COST_PER_PAGE_USD = 0.003
 PUBLIC_FOLLOWERS_THRESHOLD = 10_000
 REQUEST_TIMEOUT_S = 30
 PAGE_SLEEP_S = 0.3
-MAX_RETRIES = 2
+MAX_RETRIES = 3
+USER_AGENT = "la-iguana-ingest/1.0"
+_NON_RETRYABLE_HTTP = {400, 401, 402, 403, 404}
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -69,6 +73,22 @@ def _format_search_keyword(keyword: str) -> str:
     return kw
 
 
+def _extract_http_error_detail(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            for key in ("message", "msg", "detail", "error"):
+                val = parsed.get(key)
+                if val:
+                    return str(val)[:200]
+    except Exception:
+        pass
+    return clean_whitespace(text)[:200]
+
+
 def _default_requester(api_key: str) -> Callable[[dict[str, str]], dict[str, Any]]:
     def _request(params: dict[str, str]) -> dict[str, Any]:
         url = TWITTERAPI_HOST + ADVANCED_SEARCH_PATH + "?" + urllib.parse.urlencode(params)
@@ -77,15 +97,45 @@ def _default_requester(api_key: str) -> Callable[[dict[str, str]], dict[str, Any
             headers={
                 "X-API-Key": api_key,
                 "accept": "application/json",
+                "User-Agent": USER_AGENT,
             },
         )
         last_err = "request failed"
         for attempt in range(MAX_RETRIES):
             try:
                 with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(payload, dict) and payload.get("status") == "error":
+                        msg = (
+                            payload.get("message")
+                            or payload.get("msg")
+                            or payload.get("detail")
+                            or "API returned status=error"
+                        )
+                        raise RuntimeError(f"{VENDOR_NAME} API error: {str(msg)[:200]}")
+                    return payload if isinstance(payload, dict) else {}
+            except urllib.error.HTTPError as exc:
+                try:
+                    raw_body = exc.read().decode("utf-8", errors="replace")
+                except Exception:
+                    raw_body = ""
+                detail = _extract_http_error_detail(raw_body)
+                last_err = f"HTTP {exc.code}" + (f": {detail}" if detail else "")
+                if exc.code in _NON_RETRYABLE_HTTP:
+                    break
+                if attempt + 1 < MAX_RETRIES:
+                    wait_s = 3.0 * (attempt + 1)
+                    if exc.code == 429:
+                        retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                        try:
+                            wait_s = min(10.0, max(1.0, float(retry_after))) if retry_after else 5.0
+                        except (TypeError, ValueError):
+                            wait_s = 5.0
+                    time.sleep(wait_s)
+            except RuntimeError:
+                raise
             except Exception as exc:
-                last_err = f"{type(exc).__name__} {getattr(exc, 'code', '')}".strip()
+                last_err = f"{type(exc).__name__}: {str(exc)[:160]}".strip(": ")
                 if attempt + 1 < MAX_RETRIES:
                     time.sleep(3.0)
         raise RuntimeError(f"{VENDOR_NAME} request error: {last_err}")
@@ -204,6 +254,8 @@ def collect_x(
     max_pages_per_query = max(1, (max_per_query + 19) // 20 + 2)
 
     seen_records: dict[str, MentionRecord] = {}
+    errors: list[str] = []
+    success_pages = 0
 
     for kw in keywords:
         formatted_kw = _format_search_keyword(kw)
@@ -221,11 +273,6 @@ def collect_x(
             while query_count < max_per_query and pages_fetched < max_pages_per_query:
                 if not cfg.spend.can_spend(ESTIMATED_COST_PER_PAGE_USD):
                     break
-                cfg.spend.record(
-                    VENDOR_NAME,
-                    ESTIMATED_COST_PER_PAGE_USD,
-                    detail=f"advanced_search:{kw}:p{pages_fetched + 1}",
-                )
 
                 params: dict[str, str] = {"query": q, "queryType": "Latest"}
                 if cursor:
@@ -233,8 +280,18 @@ def collect_x(
 
                 try:
                     data = request_fn(params)
-                except Exception:
+                except Exception as exc:
+                    msg = f"{kw}: {exc}"
+                    errors.append(msg)
+                    print(f"[x] {msg}", file=sys.stderr)
                     break
+
+                success_pages += 1
+                cfg.spend.record(
+                    VENDOR_NAME,
+                    ESTIMATED_COST_PER_PAGE_USD,
+                    detail=f"advanced_search:{kw}:p{pages_fetched + 1}",
+                )
 
                 pages_fetched += 1
                 tweets = data.get("tweets") or []
@@ -294,6 +351,11 @@ def collect_x(
             if next_until >= window_until:
                 break
             window_until = next_until
+
+    if success_pages == 0 and errors:
+        raise RuntimeError(
+            f"{VENDOR_NAME} failed on all {len(errors)} queries (first: {errors[0]})"
+        )
 
     records = list(seen_records.values())
     records.sort(key=lambda r: r.publicada_en)
@@ -439,6 +501,25 @@ def _self_test() -> None:
     )
     small_recs = collect_x(ctx, small_cfg, requester=mock_requester, sleep_s=0)
     assert len(small_recs) == 2
+
+    # Total failure must surface RuntimeError and record $0 spend
+    fail_cfg = RunConfig(
+        campana_id="camp-test",
+        since=since,
+        until=until,
+        max_items_per_query=10,
+        spend=SpendGuard(max_usd=1.0),
+    )
+
+    def failing_requester(_params: dict[str, str]) -> dict[str, Any]:
+        raise RuntimeError("twitterapi.io request error: HTTP 403: forbidden")
+
+    try:
+        collect_x(ctx, fail_cfg, requester=failing_requester, sleep_s=0)
+        raise AssertionError("Expected RuntimeError when all X queries fail")
+    except RuntimeError as exc:
+        assert "HTTP 403" in str(exc)
+    assert fail_cfg.spend.spent_usd == 0.0
 
     print(f"x.py self-test OK ({len(recs)} records verified, spend=${spend.spent_usd:.4f})")
 

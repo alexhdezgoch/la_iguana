@@ -55,6 +55,7 @@ export default function Menciones() {
   const [params, setParams] = useSearchParams();
   const [borradores, setBorradores] = useState<Record<string, Borrador | undefined>>({});
   const [busqueda, setBusqueda] = useState('');
+  const [limiteLista, setLimiteLista] = useState(100);
 
   const menciones = useTabla<Mencion>('menciones', { eq: { campana_id: cid }, orden: [['publicada_en', 'desc']] });
   const mf = useTabla<MencionFigura>('mencion_figuras', { eq: { campana_id: cid } });
@@ -273,7 +274,7 @@ export default function Menciones() {
           <div className="m-split">
             {/* Left: dense 2-line triage list */}
             <section className="m-list" aria-label="Lista de menciones">
-              {items.map((m) => {
+              {items.slice(0, limiteLista).map((m) => {
                 const s = sentimientoDe(m) as Sentimiento | null;
                 const est = estadoDe(m, hayCambios(m, borradores[m.id], notaDe.get(m.id) ?? null));
                 const temaTxt = m.tema_id ? temaN.get(m.tema_id) : null;
@@ -304,6 +305,17 @@ export default function Menciones() {
                   </button>
                 );
               })}
+
+              {items.length > limiteLista ? (
+                <div style={{ display: 'flex', justifyContent: 'center', padding: '12px 16px', borderTop: '1px solid var(--div)' }}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label={`Mostrar más (${items.length - limiteLista} restantes)`}
+                    onClick={() => setLimiteLista((n) => n + 100)}
+                  />
+                </div>
+              ) : null}
 
               {!items.length ? (
                 <div className="m-empty">
