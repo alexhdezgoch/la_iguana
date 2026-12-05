@@ -87,11 +87,21 @@ function Item({ a, icono, children, fin, cuenta }: { a: string; icono: NombreIco
 
 export function Layout() {
   const { campanaId } = useParams();
+  const loc = useLocation();
   const { campanas, resumenes, cargando, error } = useCampanas();
   const actual = useCampanaOpcional();
   const { org, usuario, persona, salir } = useSesion();
   const { titulo, migas } = usePaginaActual();
   const { abrirBuscador, abrirPeriodo, periodo } = useAcciones();
+  const [menuAbierto, setMenuAbierto] = useState(false);
+
+  useEffect(() => setMenuAbierto(false), [loc.pathname, loc.search]);
+  useEffect(() => {
+    if (!menuAbierto) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuAbierto(false); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [menuAbierto]);
 
   // La barra lateral siempre apunta a una campaña: la actual o, en las vistas del equipo, la primera.
   const destino = actual ?? campanas[0] ?? null;
@@ -116,10 +126,16 @@ export function Layout() {
 
   return (
     <div className="app">
-      <nav className="side" aria-label="Navegación">
-        <Link className="logo" to="/"><Logo />Wana</Link>
+      {menuAbierto ? <div className="side-backdrop" aria-hidden="true" onClick={() => setMenuAbierto(false)} /> : null}
+      <nav className={'side' + (menuAbierto ? ' open' : '')} aria-label="Navegación">
+        <div className="side-head">
+          <Link className="logo" to="/"><Logo />Wana</Link>
+          <button type="button" className="btn bg bi side-close" onClick={() => setMenuAbierto(false)} aria-label="Cerrar menú">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
+        </div>
         <Selector actual={actual} campanas={campanas} resumenes={resumenes} puedeCrear={!!persona && persona.rol_org !== 'externo'} />
-        <button type="button" className="find" onClick={abrirBuscador}><Icono n="buscar" />Buscar<span className="kbd">Ctrl K</span></button>
+        <button type="button" className="find" onClick={() => { setMenuAbierto(false); abrirBuscador(); }}><Icono n="buscar" />Buscar<span className="kbd">Ctrl K</span></button>
         {destino ? (
           <>
             <Item a={base} icono="resumen" fin>Resumen</Item>
@@ -145,6 +161,17 @@ export function Layout() {
 
       <div className="main">
         <div className="top">
+          <button
+            type="button"
+            className="btn bg bi menu-btn"
+            onClick={() => setMenuAbierto((v) => !v)}
+            aria-label="Abrir menú"
+            aria-expanded={menuAbierto}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+              <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+            </svg>
+          </button>
           <div className="crumb">
             {actual ? (
               <>
