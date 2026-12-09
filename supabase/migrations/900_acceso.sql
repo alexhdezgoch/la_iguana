@@ -391,7 +391,8 @@ begin
     select c.table_name from information_schema.columns c
     join information_schema.tables tb on tb.table_schema = c.table_schema and tb.table_name = c.table_name
     where c.table_schema = 'public' and c.column_name = 'campana_id' and tb.table_type = 'BASE TABLE'
-      and c.table_name not in ('miembros_campana', 'notas_internas')
+      -- pipeline_runs / cost_events (910) are internal ops logs: their own policies, never Cliente, no client writes.
+      and c.table_name not in ('miembros_campana', 'notas_internas', 'pipeline_runs', 'cost_events')
   loop
     execute format('alter table public.%I enable row level security', t);
     foreach accion in array array['_lee','_alta','_cambia','_baja'] loop

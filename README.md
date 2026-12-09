@@ -11,7 +11,7 @@ Fase 1: la app lee y escribe en la base, con datos de ejemplo de un escenario hi
 ## Estructura
 
 - `src/pages/` una pantalla por archivo. `src/shell/` barra lateral, sesión y acciones compartidas. `src/lib/` acceso a datos, tipos y formato.
-- `supabase/migrations/` esquema (`001`), vistas (`800`), funciones (`850`) y reglas de acceso (`900`).
+- `supabase/migrations/` esquema (`001`), vistas (`800`), funciones (`850`), reglas de acceso (`900`) y registro de corridas de la ingesta (`910`).
 - `supabase/seed/*.json` datos de ejemplo por tabla. `node rig/semilla.mjs` los compila a `supabase/seed.sql`.
 - `rig/` banco de pruebas local: Postgres con las mismas reglas que producción, una API mínima compatible con supabase-js, cuentas de prueba por rol y pruebas de acceso.
 - `docs/CONSTRUIR.md` cómo construir una pantalla. `docs/semilla.md` qué datos de ejemplo hay.
