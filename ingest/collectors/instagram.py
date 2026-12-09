@@ -26,6 +26,10 @@ UNIT_USD = 0.00133  # ensembledata_unit_cost_usd
 DEFAULT_TIMEOUT = 60
 MAX_RETRIES = 2
 MAX_PAGES_UNLIMITED = 50
+MAX_HANDLE_PAGES_DEFAULT = 2
+MAX_HANDLE_PAGES_CAP = 4
+MAX_HASHTAG_QUERIES = 5
+MAX_HASHTAG_PAGES = 2
 USER_AGENT = "la-iguana-ingest/1.0"
 
 _POST_TYPES = {
@@ -269,10 +273,16 @@ def collect_instagram(
 
     raw_limit = int(cfg.max_items_per_query)
     max_items: int | None = None if raw_limit <= 0 else raw_limit
-    max_pages = (
-        MAX_PAGES_UNLIMITED
+    base_handle_pages = (
+        MAX_HANDLE_PAGES_DEFAULT
         if max_items is None
-        else max(1, min(10, (max_items + 9) // 10))
+        else max(1, min(MAX_HANDLE_PAGES_CAP, (max_items + 9) // 10))
+    )
+    max_handle_loop = MAX_HANDLE_PAGES_CAP if max_items is None else base_handle_pages
+    hashtag_max_pages = (
+        MAX_HASHTAG_PAGES
+        if max_items is None
+        else max(1, min(MAX_HASHTAG_PAGES, (max_items + 9) // 10))
     )
 
     records: dict[str, MentionRecord] = {}
@@ -306,7 +316,7 @@ def collect_instagram(
         cursor = ""
         seen_cursors: set[str] = set()
         pulled_for_handle = 0
-        for _ in range(max_pages):
+        for page_idx in range(max_handle_loop):
             if (max_items is not None and pulled_for_handle >= max_items) or not cfg.spend.can_spend(UNIT_USD):
                 break
             params: dict[str, Any] = {
@@ -365,94 +375,104 @@ def collect_instagram(
                     break
 
             next_cursor = data.get("last_cursor") or ""
+            tail_past_since = (
+                len(page_times) >= 4 and all(t < since_ts for t in page_times[-3:])
+            )
+            all_past_since = bool(page_times) and all(t < since_ts for t in page_times)
+            has_more_recent = bool(page_times) and page_times[-1] >= since_ts
             if (
                 not next_cursor
                 or next_cursor in seen_cursors
-                or (page_times and all(t < since_ts for t in page_times))
+                or all_past_since
+                or tail_past_since
+                or (page_idx + 1 >= base_handle_pages and not has_more_recent)
             ):
                 break
             seen_cursors.add(next_cursor)
             cursor = next_cursor
 
-    # 2. Hashtag searches from active campaign keywords
-    seen_slugs: set[str] = set()
-    for keyword in ctx.active_keywords():
-        slug = _hashtag_slug(keyword)
-        if not slug or slug in seen_slugs:
-            continue
-        seen_slugs.add(slug)
-
-        cursor = ""
-        seen_cursors = set()
-        pulled_for_tag = 0
-        for _ in range(max_pages):
-            if (max_items is not None and pulled_for_tag >= max_items) or not cfg.spend.can_spend(UNIT_USD):
+    # 2. Hashtag searches only when no tracked Instagram handles are configured
+    if not handles:
+        seen_slugs: set[str] = set()
+        for keyword in ctx.active_keywords():
+            if len(seen_slugs) >= MAX_HASHTAG_QUERIES:
                 break
-            params = {"name": slug}
-            if cursor:
-                params["cursor"] = cursor
-            try:
-                page_payload, page_units = fetcher("/instagram/hashtag/posts", params, token)
-            except _EDRequestError as exc:
-                msg = f"#{slug} hashtag_posts: {exc}"
-                errors.append(msg)
-                print(f"[instagram] {msg}", file=sys.stderr)
-                break
-            _record_spend(cfg, page_units, f"ig hashtag #{slug}")
+            slug = _hashtag_slug(keyword)
+            if not slug or slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
 
-            data = page_payload.get("data") if isinstance(page_payload.get("data"), dict) else {}
-            if isinstance(page_payload.get("data"), dict):
-                success_calls += 1
-            top_posts = list(data.get("top_posts") or [])
-            recent_posts = list(data.get("recent_posts") or [])
-            items = top_posts + recent_posts
-            if not items:
-                break
+            cursor = ""
+            seen_cursors = set()
+            pulled_for_tag = 0
+            for _ in range(hashtag_max_pages):
+                if (max_items is not None and pulled_for_tag >= max_items) or not cfg.spend.can_spend(UNIT_USD):
+                    break
+                params = {"name": slug}
+                if cursor:
+                    params["cursor"] = cursor
+                try:
+                    page_payload, page_units = fetcher("/instagram/hashtag/posts", params, token)
+                except _EDRequestError as exc:
+                    msg = f"#{slug} hashtag_posts: {exc}"
+                    errors.append(msg)
+                    print(f"[instagram] {msg}", file=sys.stderr)
+                    break
+                _record_spend(cfg, page_units, f"ig hashtag #{slug}")
 
-            recent_times: list[int] = []
-            for item in recent_posts:
-                node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
-                if isinstance(node, dict):
-                    ts = node.get("taken_at_timestamp") or node.get("taken_at")
-                    if ts:
-                        try:
-                            recent_times.append(int(ts))
-                        except (TypeError, ValueError):
-                            pass
-
-            for item in items:
-                node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
-                if not isinstance(node, dict):
-                    continue
-                res = _node_to_record(
-                    node,
-                    since_utc=since_utc,
-                    until_utc=until_utc,
-                    tracked_handles=tracked_handles,
-                    folded_exclusions=folded_exclusions,
-                    source="hashtag",
-                    source_query=f"#{slug}",
-                )
-                if res is None:
-                    continue
-                code, rec = res
-                pulled_for_tag += 1
-                if code in records:
-                    _merge_record(records[code], "hashtag", f"#{slug}")
-                else:
-                    records[code] = rec
-                if max_items is not None and pulled_for_tag >= max_items:
+                data = page_payload.get("data") if isinstance(page_payload.get("data"), dict) else {}
+                if isinstance(page_payload.get("data"), dict):
+                    success_calls += 1
+                top_posts = list(data.get("top_posts") or [])
+                recent_posts = list(data.get("recent_posts") or [])
+                items = top_posts + recent_posts
+                if not items:
                     break
 
-            next_cursor = data.get("nextCursor") or ""
-            if (
-                not next_cursor
-                or next_cursor in seen_cursors
-                or (recent_times and all(t < since_ts for t in recent_times))
-            ):
-                break
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
+                recent_times: list[int] = []
+                for item in recent_posts:
+                    node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
+                    if isinstance(node, dict):
+                        ts = node.get("taken_at_timestamp") or node.get("taken_at")
+                        if ts:
+                            try:
+                                recent_times.append(int(ts))
+                            except (TypeError, ValueError):
+                                pass
+
+                for item in items:
+                    node = item.get("node") if isinstance(item, dict) and isinstance(item.get("node"), dict) else item
+                    if not isinstance(node, dict):
+                        continue
+                    res = _node_to_record(
+                        node,
+                        since_utc=since_utc,
+                        until_utc=until_utc,
+                        tracked_handles=tracked_handles,
+                        folded_exclusions=folded_exclusions,
+                        source="hashtag",
+                        source_query=f"#{slug}",
+                    )
+                    if res is None:
+                        continue
+                    code, rec = res
+                    pulled_for_tag += 1
+                    if code in records:
+                        _merge_record(records[code], "hashtag", f"#{slug}")
+                    else:
+                        records[code] = rec
+                    if max_items is not None and pulled_for_tag >= max_items:
+                        break
+
+                next_cursor = data.get("nextCursor") or ""
+                if (
+                    not next_cursor
+                    or next_cursor in seen_cursors
+                    or (recent_times and all(t < since_ts for t in recent_times))
+                ):
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
 
     if success_calls == 0 and errors:
         raise RuntimeError(
@@ -496,10 +516,10 @@ if __name__ == "__main__":
     assert collect_instagram(mock_ctx, dry_cfg) == []
     assert dry_cfg.spend.spent_usd == 0.0
 
-    # Mocked offline collection check
-    def _mock_fetcher(endpoint: str, params: dict[str, Any], _token: str) -> tuple[dict[str, Any], int]:
+    # 1. Mocked offline collection WITH handles must skip hashtag searches
+    def _mock_handle_fetcher(endpoint: str, params: dict[str, Any], _token: str) -> tuple[dict[str, Any], int]:
         if endpoint == "/instagram/user/info":
-            return {"data": {"pk": "123456789", "username": params["username"]}}, 1
+            return {"data": {"pk": "123456789", "username": params["username"]}}, 3
         if endpoint == "/instagram/user/posts":
             return {
                 "data": {
@@ -530,52 +550,9 @@ if __name__ == "__main__":
                     ],
                     "last_cursor": "",
                 }
-            }, 3
+            }, 10
         if endpoint == "/instagram/hashtag/posts":
-            return {
-                "data": {
-                    "top_posts": [
-                        {
-                            "node": {
-                                "shortcode": "ABC123",
-                                "taken_at_timestamp": in_win_ts,
-                                "__typename": "GraphVideo",
-                                "owner": {"id": "123456789"},
-                                "edge_media_to_caption": {
-                                    "edges": [{"node": {"text": "Entrevista en Radio Rumbos hoy"}}]
-                                },
-                            }
-                        }
-                    ],
-                    "recent_posts": [
-                        {
-                            "node": {
-                                "shortcode": "CITIZEN1",
-                                "taken_at_timestamp": in_win_ts,
-                                "__typename": "GraphImage",
-                                "owner": {"username": "vecino_privado", "is_verified": False},
-                                "edge_media_to_caption": {
-                                    "edges": [{"node": {"text": "Escuchando #RadioRumbos en casa"}}]
-                                },
-                                "edge_media_preview_like": {"count": 40},
-                                "edge_media_to_comment": {"count": 5},
-                            }
-                        },
-                        {
-                            "node": {
-                                "shortcode": "EXCLUDED1",
-                                "taken_at_timestamp": in_win_ts,
-                                "__typename": "GraphImage",
-                                "owner": {"username": "alguien"},
-                                "edge_media_to_caption": {
-                                    "edges": [{"node": {"text": "Contenido con spamword"}}]
-                                },
-                            }
-                        },
-                    ],
-                    "nextCursor": "",
-                }
-            }, 2
+            raise AssertionError("Hashtag search should be skipped when handles are configured")
         raise AssertionError(f"Unexpected endpoint: {endpoint}")
 
     live_cfg = RunConfig(
@@ -586,28 +563,84 @@ if __name__ == "__main__":
         dry_run=False,
         spend=SpendGuard(max_usd=1.0),
     )
-    results = collect_instagram(mock_ctx, live_cfg, _fetcher=_mock_fetcher)
+    results = collect_instagram(mock_ctx, live_cfg, _fetcher=_mock_handle_fetcher)
 
-    assert len(results) == 2, f"Expected 2 records, got {len(results)}"
-    by_code = {r.extra["shortcode"]: r for r in results}
-    assert set(by_code.keys()) == {"ABC123", "CITIZEN1"}
-
-    pub_rec = by_code["ABC123"]
+    assert len(results) == 1, f"Expected 1 record, got {len(results)}"
+    pub_rec = results[0]
+    assert pub_rec.extra["shortcode"] == "ABC123"
     assert pub_rec.canal == "Instagram"
     assert pub_rec.fuente_tipo == "Red social"
     assert pub_rec.fuente == "figura_oficial"
     assert pub_rec.interacciones == 1285
     assert pub_rec.alcance == 55000
     assert pub_rec.importancia == "alto"
-    assert pub_rec.extra["found_via"] == ["account", "hashtag"]
+    assert pub_rec.extra["found_via"] == ["account"]
+    assert len(live_cfg.spend.ledger) == 2
+    assert live_cfg.spend.spent_usd > 0
 
-    priv_rec = by_code["CITIZEN1"]
+    # 2. Campaign WITHOUT handles falls back to hashtag search, capped to MAX_HASHTAG_QUERIES
+    no_handles_ctx = CampaignContext(
+        campana_id="camp-test-ig-tags",
+        campana={"nombre": "Test IG Hashtags"},
+        figuras=[],
+        terminos=[
+            {"texto": f"Keyword{i}", "tipo": "Keyword", "activo": True}
+            for i in range(7)
+        ] + [{"texto": "spamword", "tipo": "Exclusión", "activo": True}],
+    )
+    hashtag_calls: list[str] = []
+
+    def _mock_hashtag_fetcher(endpoint: str, params: dict[str, Any], _token: str) -> tuple[dict[str, Any], int]:
+        assert endpoint == "/instagram/hashtag/posts"
+        hashtag_calls.append(params["name"])
+        return {
+            "data": {
+                "top_posts": [],
+                "recent_posts": [
+                    {
+                        "node": {
+                            "shortcode": "CITIZEN1",
+                            "taken_at_timestamp": in_win_ts,
+                            "__typename": "GraphImage",
+                            "owner": {"username": "vecino_privado", "is_verified": False},
+                            "edge_media_to_caption": {
+                                "edges": [{"node": {"text": "Escuchando #RadioRumbos en casa"}}]
+                            },
+                            "edge_media_preview_like": {"count": 40},
+                            "edge_media_to_comment": {"count": 5},
+                        }
+                    },
+                    {
+                        "node": {
+                            "shortcode": "EXCLUDED1",
+                            "taken_at_timestamp": in_win_ts,
+                            "__typename": "GraphImage",
+                            "owner": {"username": "alguien"},
+                            "edge_media_to_caption": {
+                                "edges": [{"node": {"text": "Contenido con spamword"}}]
+                            },
+                        }
+                    },
+                ],
+                "nextCursor": "",
+            }
+        }, 2
+
+    tag_cfg = RunConfig(
+        campana_id="camp-test-ig-tags",
+        since=since,
+        until=now,
+        max_items_per_query=10,
+        dry_run=False,
+        spend=SpendGuard(max_usd=1.0),
+    )
+    tag_results = collect_instagram(no_handles_ctx, tag_cfg, _fetcher=_mock_hashtag_fetcher)
+    assert len(hashtag_calls) == MAX_HASHTAG_QUERIES, f"Expected {MAX_HASHTAG_QUERIES} hashtag calls, got {len(hashtag_calls)}"
+    assert len(tag_results) == 1
+    priv_rec = tag_results[0]
     assert priv_rec.fuente == "Cuenta pública"
     assert priv_rec.interacciones == 45
     assert priv_rec.importancia == "bajo"
-
-    assert len(live_cfg.spend.ledger) == 3
-    assert live_cfg.spend.spent_usd > 0
 
     # Total failure must surface RuntimeError instead of silently returning []
     def _failing_fetcher(endpoint: str, _params: dict[str, Any], _token: str) -> tuple[dict[str, Any], int]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import threading
 from typing import Any
 
 CARACAS_TZ = timezone(timedelta(hours=-4))
@@ -127,28 +128,33 @@ class SpendGuard:
     max_usd: float = 10.0
     spent_usd: float = 0.0
     ledger: list[dict[str, Any]] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def remaining(self) -> float:
-        return max(0.0, self.max_usd - self.spent_usd)
+        with self._lock:
+            return max(0.0, self.max_usd - self.spent_usd)
 
     def can_spend(self, estimate_usd: float) -> bool:
-        return (self.spent_usd + estimate_usd) <= self.max_usd
+        with self._lock:
+            return (self.spent_usd + estimate_usd) <= self.max_usd
 
     def record(self, vendor: str, amount_usd: float, detail: str = "") -> None:
-        if not self.can_spend(amount_usd):
-            raise RuntimeError(
-                f"Spend cap exceeded: {vendor} requested ${amount_usd:.2f}, "
-                f"remaining ${self.remaining():.2f} of ${self.max_usd:.2f}"
+        with self._lock:
+            if (self.spent_usd + amount_usd) > self.max_usd:
+                remaining = max(0.0, self.max_usd - self.spent_usd)
+                raise RuntimeError(
+                    f"Spend cap exceeded: {vendor} requested ${amount_usd:.2f}, "
+                    f"remaining ${remaining:.2f} of ${self.max_usd:.2f}"
+                )
+            self.spent_usd += amount_usd
+            self.ledger.append(
+                {
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                    "vendor": vendor,
+                    "usd": round(amount_usd, 4),
+                    "detail": detail,
+                }
             )
-        self.spent_usd += amount_usd
-        self.ledger.append(
-            {
-                "ts": datetime.now(timezone.utc).isoformat(),
-                "vendor": vendor,
-                "usd": round(amount_usd, 4),
-                "detail": detail,
-            }
-        )
 
 
 @dataclass

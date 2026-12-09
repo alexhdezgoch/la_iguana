@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -204,36 +205,101 @@ def run_pipeline(
 
     collected: list[MentionRecord] = []
     if not skip_collect:
-        for name in platforms:
-            fn = COLLECTORS.get(name)
-            if not fn:
-                summary["collect"][name] = {"error": f"Unknown platform: {name}"}
-                continue
-            effective_since = (
-                _platform_since(sb, campana_id, name, since, until)
-                if incremental
-                else since
-            )
-            platform_cfg = RunConfig(
-                campana_id=campana_id,
-                since=effective_since,
-                until=until,
-                max_items_per_query=max_items,
-                dry_run=dry_run,
-                spend=spend,
-            )
-            try:
-                recs = fn(ctx, platform_cfg)
-                collected.extend(recs)
-                summary["collect"][name] = {
-                    "count": len(recs),
-                    "since": effective_since.isoformat(),
-                }
-            except Exception as exc:
-                summary["collect"][name] = {
-                    "error": str(exc),
-                    "since": effective_since.isoformat(),
-                }
+        if len(platforms) > 1:
+            tasks: list[
+                tuple[
+                    str,
+                    Callable[[CampaignContext, RunConfig], list[MentionRecord]] | None,
+                    datetime | None,
+                    RunConfig | None,
+                ]
+            ] = []
+            for name in platforms:
+                fn = COLLECTORS.get(name)
+                if not fn:
+                    tasks.append((name, None, None, None))
+                    continue
+                effective_since = (
+                    _platform_since(sb, campana_id, name, since, until)
+                    if incremental
+                    else since
+                )
+                platform_cfg = RunConfig(
+                    campana_id=campana_id,
+                    since=effective_since,
+                    until=until,
+                    max_items_per_query=max_items,
+                    dry_run=dry_run,
+                    spend=spend,
+                )
+                tasks.append((name, fn, effective_since, platform_cfg))
+
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(6, len(platforms))
+            ) as executor:
+                submitted: list[
+                    tuple[
+                        str,
+                        datetime | None,
+                        concurrent.futures.Future[list[MentionRecord]] | None,
+                    ]
+                ] = [
+                    (
+                        name,
+                        effective_since,
+                        executor.submit(fn, ctx, platform_cfg)
+                        if fn and platform_cfg
+                        else None,
+                    )
+                    for name, fn, effective_since, platform_cfg in tasks
+                ]
+                for name, effective_since, future in submitted:
+                    if future is None or effective_since is None:
+                        summary["collect"][name] = {"error": f"Unknown platform: {name}"}
+                        continue
+                    try:
+                        recs = future.result()
+                        collected.extend(recs)
+                        summary["collect"][name] = {
+                            "count": len(recs),
+                            "since": effective_since.isoformat(),
+                        }
+                    except Exception as exc:
+                        summary["collect"][name] = {
+                            "error": str(exc),
+                            "since": effective_since.isoformat(),
+                        }
+        else:
+            for name in platforms:
+                fn = COLLECTORS.get(name)
+                if not fn:
+                    summary["collect"][name] = {"error": f"Unknown platform: {name}"}
+                    continue
+                effective_since = (
+                    _platform_since(sb, campana_id, name, since, until)
+                    if incremental
+                    else since
+                )
+                platform_cfg = RunConfig(
+                    campana_id=campana_id,
+                    since=effective_since,
+                    until=until,
+                    max_items_per_query=max_items,
+                    dry_run=dry_run,
+                    spend=spend,
+                )
+                try:
+                    recs = fn(ctx, platform_cfg)
+                    collected.extend(recs)
+                    summary["collect"][name] = {
+                        "count": len(recs),
+                        "since": effective_since.isoformat(),
+                    }
+                except Exception as exc:
+                    summary["collect"][name] = {
+                        "error": str(exc),
+                        "since": effective_since.isoformat(),
+                    }
 
         summary["insert"] = sb.insert_new_mentions(campana_id, collected, dry_run=dry_run)
 

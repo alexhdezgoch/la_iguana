@@ -1,4 +1,4 @@
-"""Facebook collector using Bright Data async snapshot API (stdlib only)."""
+"""Facebook collector using Apify apify~facebook-posts-scraper (stdlib only)."""
 from __future__ import annotations
 
 import json
@@ -19,14 +19,15 @@ from ingest.text_utils import (
     sanitize_fuente,
 )
 
-BRIGHTDATA_HOST = "https://api.brightdata.com"
-FB_POSTS_DATASET_ID = "gd_lkaxegm826bjpoo9m5"
-REC_USD = 0.001
+APIFY_API = "https://api.apify.com/v2"
+FACEBOOK_ACTOR = "apify~facebook-posts-scraper"
+DEFAULT_RUN_CAP_USD = 0.80
+ESTIMATED_USD_PER_RESULT = 0.005
 MAX_URLS_PER_BATCH = 20
-DEFAULT_WAIT_SECONDS = 480
-DEFAULT_POLL_INTERVAL = 4.0
+DEFAULT_WAIT_SECONDS = 300
+DEFAULT_POLL_INTERVAL = 5.0
 PUBLIC_FOLLOWER_THRESHOLD = 5000
-UNLIMITED_LIMIT_PER_INPUT = 500
+UNLIMITED_LIMIT_PER_INPUT = 50
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -45,13 +46,35 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
         return None
 
 
+def _parse_post_dt(raw: dict[str, Any]) -> datetime | None:
+    dt = _parse_iso_utc(raw.get("time") or raw.get("date_posted"))
+    if dt is not None:
+        return dt
+    ts = raw.get("timestamp")
+    if ts is not None and ts != "":
+        try:
+            return datetime.fromtimestamp(int(float(ts)), tz=timezone.utc)
+        except (TypeError, ValueError, OSError):
+            return None
+    return None
+
+
 def _to_int(val: Any) -> int | None:
-    if val is None or val == "":
+    if val is None or val == "" or isinstance(val, bool):
         return None
     try:
         return int(float(val))
     except (TypeError, ValueError):
         return None
+
+
+def _first_int(raw: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        if key in raw and raw[key] is not None and raw[key] != "":
+            val = _to_int(raw[key])
+            if val is not None:
+                return val
+    return None
 
 
 def _sum_ints(*vals: Any) -> int | None:
@@ -66,82 +89,85 @@ def _page_url(handle: str) -> str:
     return f"https://www.facebook.com/{clean.lstrip('@')}"
 
 
-def _extract_records(resp: Any) -> list[dict[str, Any]]:
-    if isinstance(resp, list):
-        return [x for x in resp if isinstance(x, dict)]
-    if isinstance(resp, dict):
-        items = resp.get("data") or resp.get("records")
-        if isinstance(items, list):
-            return [x for x in items if isinstance(x, dict)]
-    return []
-
-
-def _bd_http(
-    key: str,
+def _apify_request(
+    token: str,
     method: str,
     path: str,
-    params: dict[str, Any] | None = None,
     body: Any = None,
-) -> tuple[Any, int]:
-    query = urllib.parse.urlencode(params) if params else ""
-    url = f"{BRIGHTDATA_HOST}{path}" + (f"?{query}" if query else "")
+    **params: Any,
+) -> Any:
+    query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    url = f"{APIFY_API}{path}" + (f"?{query}" if query else "")
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(
-        url,
-        data=data,
-        method=method,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=120) as resp:
         raw = resp.read()
-        parsed = json.loads(raw.decode("utf-8")) if raw else {}
-        return parsed, resp.status
+        return json.loads(raw.decode("utf-8")) if raw else {}
 
 
-def _fetch_fb_batch_async(
-    key: str,
-    page_urls: list[str],
-    limit_per_input: int,
+def _run_apify_actor(
+    token: str,
+    actor: str,
+    payload: dict[str, Any],
+    cap_usd: float,
     wait_seconds: int = DEFAULT_WAIT_SECONDS,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
-    requester: Callable[..., tuple[Any, int]] = _bd_http,
-) -> list[dict[str, Any]]:
-    params: dict[str, Any] = {
-        "dataset_id": FB_POSTS_DATASET_ID,
-        "format": "json",
-    }
-    if limit_per_input > 0:
-        params["limit_per_input"] = str(limit_per_input)
-
-    rows = [{"url": u} for u in page_urls]
-    resp, _status = requester(key, "POST", "/datasets/v3/trigger", params, rows)
-    snapshot_id = resp.get("snapshot_id") if isinstance(resp, dict) else None
-    if not snapshot_id:
-        return _extract_records(resp)
+    requester: Callable[..., Any] = _apify_request,
+) -> tuple[list[dict[str, Any]], float]:
+    run_resp = requester(
+        token,
+        "POST",
+        f"/acts/{actor}/runs",
+        body=payload,
+        maxTotalChargeUsd=round(cap_usd, 4),
+        waitForFinish=min(60, wait_seconds),
+    )
+    run = run_resp.get("data", run_resp) if isinstance(run_resp, dict) else {}
+    run_id = run.get("id")
+    if not run_id:
+        return [], 0.0
 
     t0 = time.monotonic()
-    while True:
-        if (time.monotonic() - t0) > wait_seconds:
-            raise TimeoutError(f"Bright Data snapshot {snapshot_id} timed out after {wait_seconds}s")
-        prog, _ = requester(key, "GET", f"/datasets/v3/progress/{snapshot_id}", None, None)
-        state = prog.get("status") if isinstance(prog, dict) else None
-        if state == "ready":
-            snap, _ = requester(
-                key,
-                "GET",
-                f"/datasets/v3/snapshot/{snapshot_id}",
-                {"format": "json"},
-                None,
-            )
-            return _extract_records(snap)
-        if state == "failed":
-            raise RuntimeError(f"Bright Data snapshot {snapshot_id} failed")
+    while run.get("status") in ("RUNNING", "READY") and (time.monotonic() - t0) < wait_seconds:
         if poll_interval > 0:
             time.sleep(poll_interval)
+        poll = requester(token, "GET", f"/actor-runs/{run_id}", waitForFinish=30)
+        run = poll.get("data", poll) if isinstance(poll, dict) else run
+
+    status = run.get("status")
+    if status in ("RUNNING", "READY"):
+        raise TimeoutError(f"Apify run {run_id} still {status} after {wait_seconds}s")
+
+    final_resp = requester(token, "GET", f"/actor-runs/{run_id}")
+    run = final_resp.get("data", final_resp) if isinstance(final_resp, dict) else run
+    status = run.get("status")
+
+    dataset_id = run.get("defaultDatasetId")
+    items: list[dict[str, Any]] = []
+    if dataset_id:
+        raw_items = requester(
+            token,
+            "GET",
+            f"/datasets/{dataset_id}/items",
+            format="json",
+            limit=5000,
+        )
+        if isinstance(raw_items, list):
+            items = [x for x in raw_items if isinstance(x, dict)]
+
+    usage = run.get("usageTotalUsd")
+    try:
+        usd = max(0.0, float(usage)) if usage is not None else 0.0
+    except (TypeError, ValueError):
+        usd = 0.0
+
+    if status in ("FAILED", "ABORTED", "TIMED-OUT") and not items:
+        raise RuntimeError(f"Apify run {run_id} ended with status {status}")
+
+    return items, usd
 
 
 def _matches_any(folded_text: str, terms: list[str]) -> bool:
@@ -152,8 +178,21 @@ def _matches_any(folded_text: str, terms: list[str]) -> bool:
     return False
 
 
-def _make_title(text: str) -> str:
+def _is_tracked_page(
+    candidates: tuple[str, ...],
+    tracked_slugs: set[str],
+) -> bool:
+    for candidate in candidates:
+        norm = fold(candidate).lstrip("@").strip()
+        if norm and norm in tracked_slugs:
+            return True
+    return False
+
+
+def _make_title(text: str, fallback_fuente: str = "") -> str:
     clean = clean_whitespace(text)
+    if not clean:
+        return f"Publicación de {fallback_fuente} en Facebook" if fallback_fuente else "Publicación en Facebook"
     if len(clean) <= 120:
         return clean
     return clean[:117].rstrip() + "..."
@@ -179,50 +218,68 @@ def normalize_facebook_posts(
     records: list[MentionRecord] = []
 
     for x in raw_posts:
-        pid = str(x.get("post_id") or "").strip()
-        url = str(x.get("url") or "").strip()
+        pid = str(x.get("postId") or x.get("post_id") or "").strip()
+        url = str(x.get("url") or x.get("topLevelUrl") or "").strip()
         dedup_key = pid or url
         if not dedup_key or dedup_key in seen_ids or (url and url in seen_urls):
             continue
 
-        dt_utc = _parse_iso_utc(x.get("date_posted"))
+        dt_utc = _parse_post_dt(x)
         if dt_utc is None or not (since_utc <= dt_utc <= until_utc):
             continue
 
-        content = clean_whitespace(x.get("content"))
+        content = clean_whitespace(x.get("text") or x.get("content"))
         folded = fold(content)
 
         if exclusions and _matches_any(folded, exclusions):
             continue
-        if keywords and not _matches_any(folded, keywords):
+
+        user = x.get("user") if isinstance(x.get("user"), dict) else {}
+        page_url = str(
+            x.get("page_url")
+            or x.get("pageUrl")
+            or x.get("facebookUrl")
+            or x.get("inputUrl")
+            or ""
+        )
+        page_slug = page_url.rstrip("/").rsplit("/", 1)[-1] if page_url else ""
+        apify_page_name = clean_whitespace(x.get("pageName"))
+        page_name = clean_whitespace(
+            x.get("page_name") or user.get("name") or apify_page_name
+        )
+
+        is_tracked = _is_tracked_page(
+            (page_slug, apify_page_name, page_name),
+            tracked_slugs,
+        )
+        if keywords and not is_tracked and not _matches_any(folded, keywords):
             continue
 
         seen_ids.add(dedup_key)
         if url:
             seen_urls.add(url)
 
-        page_url = str(x.get("page_url") or "")
-        page_slug = page_url.rstrip("/").rsplit("/", 1)[-1] if page_url else ""
-        page_name = clean_whitespace(x.get("page_name"))
-        followers = _to_int(x.get("page_followers"))
-        likes = _to_int(x.get("likes"))
-        comments = _to_int(x.get("num_comments"))
-        shares = _to_int(x.get("num_shares"))
-        views = _to_int(x.get("video_view_count"))
+        followers = _first_int(x, "page_followers", "pageFollowers")
+        likes = _first_int(x, "likes", "topReactionsCount")
+        comments = _first_int(x, "comments", "num_comments")
+        shares = _first_int(x, "shares", "num_shares")
+        views = _first_int(x, "viewsCount", "videoPostViewCount", "video_view_count")
 
         interacciones = _sum_ints(likes, comments, shares)
         alcance = views if views is not None else followers
 
-        is_tracked = bool(page_slug and fold(page_slug) in tracked_slugs)
         is_public = is_tracked or (followers is not None and followers >= PUBLIC_FOLLOWER_THRESHOLD)
         fuente = sanitize_fuente(page_name or page_slug, is_public_or_media=is_public)
+        post_type = x.get("post_type") or (
+            "video" if x.get("isVideo") else ("media" if x.get("media") else "text")
+        )
 
         records.append(
             MentionRecord(
                 canal="Facebook",
                 fuente=fuente,
                 fuente_tipo="Red social",
-                titulo=_make_title(content),
+                titulo=_make_title(content, fallback_fuente=fuente),
                 resumen=content[:1200],
                 url=url,
                 publicada_en=iso_utc(dt_utc),
@@ -231,12 +288,13 @@ def normalize_facebook_posts(
                 importancia=estimate_importancia(interacciones, alcance),
                 extra={
                     "post_id": pid or None,
-                    "post_type": x.get("post_type"),
+                    "post_type": post_type,
                     "likes": likes,
                     "comments": comments,
                     "shares": shares,
                     "views": views,
                     "page_followers": followers,
+                    "is_tracked": is_tracked,
                 },
             )
         )
@@ -249,44 +307,51 @@ def collect_facebook(
     ctx: CampaignContext,
     cfg: RunConfig,
     *,
-    _requester: Callable[..., tuple[Any, int]] = _bd_http,
+    _requester: Callable[..., Any] = _apify_request,
     _poll_interval: float = DEFAULT_POLL_INTERVAL,
 ) -> list[MentionRecord]:
-    """Collect Facebook page posts via Bright Data async snapshot API."""
+    """Collect Facebook page posts via Apify apify~facebook-posts-scraper."""
     handles = ctx.handles_for_platform("facebook")
     if not handles:
         return []
     if cfg.dry_run:
         return []
 
-    key = get_env("BRIGHTDATA_KEY", required=True)
-    assert key is not None
+    token = get_env("APIFY_API_KEY", required=True)
+    assert token is not None
 
     urls = [_page_url(h) for h in handles]
     raw_limit = int(cfg.max_items_per_query)
     limit_per_input = UNLIMITED_LIMIT_PER_INPUT if raw_limit <= 0 else raw_limit
+    since_str = _as_utc(cfg.since).strftime("%Y-%m-%d")
     raw_posts: list[dict[str, Any]] = []
 
     for i in range(0, len(urls), MAX_URLS_PER_BATCH):
         if cfg.spend.remaining() <= 0:
             break
         batch = urls[i : i + MAX_URLS_PER_BATCH]
-        max_affordable_per_input = int(cfg.spend.remaining() / (REC_USD * len(batch)))
-        if max_affordable_per_input <= 0:
-            break
+        cap = min(DEFAULT_RUN_CAP_USD, cfg.spend.remaining())
+        max_affordable_per_input = max(
+            1, int(cfg.spend.remaining() / (ESTIMATED_USD_PER_RESULT * len(batch)))
+        )
         effective_limit = min(limit_per_input, max_affordable_per_input)
 
-        batch_records = _fetch_fb_batch_async(
-            key,
-            batch,
-            limit_per_input=effective_limit,
+        payload: dict[str, Any] = {
+            "startUrls": [{"url": u} for u in batch],
+            "resultsLimit": effective_limit,
+            "onlyPostsNewerThan": since_str,
+        }
+        batch_records, usd = _run_apify_actor(
+            token,
+            FACEBOOK_ACTOR,
+            payload,
+            cap_usd=cap,
             poll_interval=_poll_interval,
             requester=_requester,
         )
-        cost_usd = round(len(batch_records) * REC_USD, 4)
         cfg.spend.record(
-            "brightdata",
-            cost_usd,
+            "apify",
+            usd,
             detail=f"facebook posts batch ({len(batch)} pages, {len(batch_records)} records)",
         )
         raw_posts.extend(batch_records)
@@ -304,13 +369,13 @@ if __name__ == "__main__":
         figuras=[
             {
                 "id": "fig-1",
-                "nombre": "Efecto Cocuyo",
-                "cuentas": [{"red": "Facebook", "usuario": "efectococuyo"}],
+                "nombre": "Henrique Capriles",
+                "cuentas": [{"red": "Facebook", "usuario": "HenriqueCaprilesRadonski"}],
             },
             {
                 "id": "fig-2",
-                "nombre": "Medio Digital",
-                "cuentas": [{"red": "facebook", "usuario": "https://www.facebook.com/elpitazo"}],
+                "nombre": "Efecto Cocuyo",
+                "cuentas": [{"red": "facebook", "usuario": "https://www.facebook.com/efectococuyo"}],
             },
         ],
         terminos=[
@@ -333,27 +398,28 @@ if __name__ == "__main__":
         spend=SpendGuard(max_usd=5.0),
     )
 
-    def _forbid_call(*_args: Any, **_kwargs: Any) -> tuple[Any, int]:
+    def _forbid_call(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("Network call attempted during dry_run")
 
     assert collect_facebook(mock_ctx, dry_cfg, _requester=_forbid_call, _poll_interval=0) == []
     assert dry_cfg.spend.spent_usd == 0.0
 
-    # 2. Offline mocked Bright Data async snapshot flow
-    mock_snapshot_records = [
+    # 2. Offline mocked Apify flow (covers both Apify schema and legacy Bright Data fields)
+    mock_apify_records = [
         {
-            "post_id": "fb_101",
-            "page_name": "Efecto Cocuyo",
-            "page_url": "https://www.facebook.com/efectococuyo",
-            "page_followers": 185000,
-            "date_posted": "2026-11-11T16:20:00Z",
-            "content": "María Corina habló en Radio Rumbos sobre el panorama nacional.",
-            "likes": 410,
-            "num_comments": 72,
-            "num_shares": 95,
-            "video_view_count": 14200,
-            "url": "https://www.facebook.com/efectococuyo/posts/fb_101",
-            "post_type": "video",
+            "postId": "1742002637286896",
+            "pageName": "HenriqueCaprilesRadonski",
+            "facebookUrl": "https://www.facebook.com/HenriqueCaprilesRadonski",
+            "user": {"id": "100044315295324", "name": "Henrique Capriles Radonski"},
+            "time": "2026-11-11T16:20:00.000Z",
+            "timestamp": 1794414000,
+            "text": "Recorriendo comunidades y escuchando a las familias venezolanas.",
+            "likes": 762,
+            "comments": 48,
+            "shares": 34,
+            "viewsCount": 22920,
+            "url": "https://www.facebook.com/reel/1517958963573804/",
+            "isVideo": True,
         },
         {
             "post_id": "fb_102_private",
@@ -369,32 +435,29 @@ if __name__ == "__main__":
             "post_type": "text",
         },
         {
-            "post_id": "fb_103_nomatch",
-            "page_name": "Efecto Cocuyo",
-            "page_url": "https://www.facebook.com/efectococuyo",
-            "page_followers": 185000,
-            "date_posted": "2026-11-12T11:00:00Z",
-            "content": "Clima para hoy en Caracas: lluvias dispersas.",
+            "postId": "fb_103_untracked_nomatch",
+            "pageName": "otra_pagina",
+            "facebookUrl": "https://www.facebook.com/otra_pagina",
+            "time": "2026-11-12T11:00:00.000Z",
+            "text": "Clima para hoy en Caracas: lluvias dispersas.",
             "likes": 50,
-            "url": "https://www.facebook.com/efectococuyo/posts/fb_103",
+            "url": "https://www.facebook.com/otra_pagina/posts/fb_103",
         },
         {
-            "post_id": "fb_104_excluded",
-            "page_name": "Efecto Cocuyo",
-            "page_url": "https://www.facebook.com/efectococuyo",
-            "page_followers": 185000,
-            "date_posted": "2026-11-12T12:00:00Z",
-            "content": "Radio Rumbos descartar_esto",
+            "postId": "fb_104_excluded",
+            "pageName": "efectococuyo",
+            "facebookUrl": "https://www.facebook.com/efectococuyo",
+            "time": "2026-11-12T12:00:00.000Z",
+            "text": "Radio Rumbos descartar_esto",
             "likes": 5,
             "url": "https://www.facebook.com/efectococuyo/posts/fb_104",
         },
         {
-            "post_id": "fb_105_old",
-            "page_name": "Efecto Cocuyo",
-            "page_url": "https://www.facebook.com/efectococuyo",
-            "page_followers": 185000,
-            "date_posted": "2026-10-20T12:00:00Z",
-            "content": "Radio Rumbos fuera de ventana",
+            "postId": "fb_105_old",
+            "pageName": "efectococuyo",
+            "facebookUrl": "https://www.facebook.com/efectococuyo",
+            "time": "2026-10-20T12:00:00.000Z",
+            "text": "Radio Rumbos fuera de ventana",
             "likes": 5,
             "url": "https://www.facebook.com/efectococuyo/posts/fb_105",
         },
@@ -402,26 +465,41 @@ if __name__ == "__main__":
 
     poll_count = {"n": 0}
 
-    def _mock_bd_http(
-        _key: str,
+    def _mock_apify_request(
+        _token: str,
         method: str,
         path: str,
-        params: dict[str, Any] | None = None,
         body: Any = None,
-    ) -> tuple[Any, int]:
-        if method == "POST" and path == "/datasets/v3/trigger":
-            assert params and params.get("dataset_id") == FB_POSTS_DATASET_ID
-            assert isinstance(body, list) and len(body) == 2
-            return {"snapshot_id": "snap_mock_001"}, 200
-        if method == "GET" and path == "/datasets/v3/progress/snap_mock_001":
+        **_params: Any,
+    ) -> Any:
+        if method == "POST" and path == f"/acts/{FACEBOOK_ACTOR}/runs":
+            assert isinstance(body, dict)
+            assert len(body.get("startUrls", [])) == 2
+            assert body.get("resultsLimit") == 25
+            assert body.get("onlyPostsNewerThan") == "2026-11-10"
+            return {
+                "data": {
+                    "id": "run_fb_001",
+                    "status": "RUNNING",
+                    "defaultDatasetId": "ds_fb_001",
+                }
+            }
+        if method == "GET" and path == "/actor-runs/run_fb_001":
             poll_count["n"] += 1
-            return {"status": "running" if poll_count["n"] == 1 else "ready"}, 200
-        if method == "GET" and path == "/datasets/v3/snapshot/snap_mock_001":
-            return mock_snapshot_records, 200
-        raise AssertionError(f"Unexpected mock Bright Data call: {method} {path}")
+            return {
+                "data": {
+                    "id": "run_fb_001",
+                    "status": "SUCCEEDED",
+                    "defaultDatasetId": "ds_fb_001",
+                    "usageTotalUsd": 0.012,
+                }
+            }
+        if method == "GET" and path == "/datasets/ds_fb_001/items":
+            return mock_apify_records
+        raise AssertionError(f"Unexpected mock Apify call: {method} {path}")
 
-    prev_key = os.environ.get("BRIGHTDATA_KEY")
-    os.environ["BRIGHTDATA_KEY"] = "test-placeholder-only"
+    prev_key = os.environ.get("APIFY_API_KEY")
+    os.environ["APIFY_API_KEY"] = "test-placeholder-only"
     try:
         live_cfg = RunConfig(
             campana_id=mock_ctx.campana_id,
@@ -434,24 +512,25 @@ if __name__ == "__main__":
         mentions = collect_facebook(
             mock_ctx,
             live_cfg,
-            _requester=_mock_bd_http,
+            _requester=_mock_apify_request,
             _poll_interval=0,
         )
     finally:
         if prev_key is None:
-            os.environ.pop("BRIGHTDATA_KEY", None)
+            os.environ.pop("APIFY_API_KEY", None)
         else:
-            os.environ["BRIGHTDATA_KEY"] = prev_key
+            os.environ["APIFY_API_KEY"] = prev_key
 
     assert len(mentions) == 2, f"Expected 2 mentions, got {len(mentions)}"
     assert mentions[0].canal == "Facebook"
     assert mentions[0].fuente_tipo == "Red social"
-    assert mentions[0].fuente == "Efecto Cocuyo"
-    assert mentions[0].alcance == 14200
-    assert mentions[0].interacciones == 577
+    assert mentions[0].fuente == "Henrique Capriles Radonski"
+    assert mentions[0].alcance == 22920
+    assert mentions[0].interacciones == 844
+    assert mentions[0].extra["post_type"] == "video"
     assert mentions[1].fuente == "Cuenta pública"  # private citizen sanitized
     assert poll_count["n"] == 2
-    assert abs(live_cfg.spend.spent_usd - 0.005) < 1e-6
+    assert abs(live_cfg.spend.spent_usd - 0.012) < 1e-6
     assert len(live_cfg.spend.ledger) == 1
     row = mentions[0].to_db_row(mock_ctx.campana_id)
     assert row["canal"] == "Facebook" and row["fuente_tipo"] == "Red social"

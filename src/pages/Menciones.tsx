@@ -1,5 +1,5 @@
 // Menciones: bandeja editorial a pantalla completa (Astryx + layout tipo Linear/Front).
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
@@ -13,8 +13,9 @@ import { hoyDe, useCampana, usePagina, useRol } from '../shell/Campana';
 import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useAcciones } from '../shell/Acciones';
-import { db } from '../lib/db';
-import { useConsulta, useNombres, useTabla } from '../lib/hooks';
+import { alCambiar, db } from '../lib/db';
+import { supabase } from '../lib/supabase';
+import { useConsulta, useCuenta, useNombres, useTabla } from '../lib/hooks';
 import { cuando, num, pct } from '../lib/formato';
 import type { Evento, FiguraCampana, Mencion, MencionFigura, Narrativa, NotaInterna, Persona, Sentimiento, Tema } from '../lib/tipos';
 import { SENTIMIENTOS, SIN, VISTAS, enVista, estadoDe, lista, momento, sentimientoDe, type Vista } from './menciones/comun';
@@ -56,9 +57,14 @@ export default function Menciones() {
   const [params, setParams] = useSearchParams();
   const [borradores, setBorradores] = useState<Record<string, Borrador | undefined>>({});
   const [busqueda, setBusqueda] = useState('');
+  const [resultadosBusqueda, setResultadosBusqueda] = useState<Mencion[]>([]);
+  const [mfBusqueda, setMfBusqueda] = useState<MencionFigura[]>([]);
+  const [buscando, setBuscando] = useState(false);
+  const [searchTick, setSearchTick] = useState(0);
   const [limiteLista, setLimiteLista] = useState(100);
 
   const menciones = useTabla<Mencion>('menciones', { eq: { campana_id: cid }, orden: [['publicada_en', 'desc']] });
+  const totalCampana = useCuenta('menciones', { eq: { campana_id: cid }, neq: { estado: 'Descartada' } });
   const pendientes = useTabla<Mencion>('menciones', {
     eq: { campana_id: cid, requiere_revision: true, revisada: false },
     neq: { estado: 'Descartada' },
@@ -113,8 +119,9 @@ export default function Menciones() {
     const porId = new Map<string, MencionFigura>();
     mf.datos.forEach((f) => porId.set(f.id, f));
     mfPendientes.datos.forEach((f) => { if (!porId.has(f.id)) porId.set(f.id, f); });
+    mfBusqueda.forEach((f) => { if (!porId.has(f.id)) porId.set(f.id, f); });
     return [...porId.values()];
-  }, [mf.datos, mfPendientes.datos]);
+  }, [mf.datos, mfPendientes.datos, mfBusqueda]);
 
   const figsDe = useMemo(() => {
     const m = new Map<string, string[]>();
@@ -131,15 +138,82 @@ export default function Menciones() {
     );
   }, [menciones.datos, pendientes.datos]);
 
-  const q = busqueda.trim().toLowerCase();
-  const filtradas = todas.filter((m) => {
-    if (!FILTROS.every((k) => !elegidos[k].length || valoresDe(m, k, figsDe).some((v) => elegidos[k].includes(v)))) return false;
-    if (!q) return true;
-    return `${m.titulo ?? ''} ${m.resumen ?? ''} ${m.fuente ?? ''} ${m.canal}`.toLowerCase().includes(q);
-  });
+  const q = busqueda.trim();
+
+  useEffect(() => {
+    setLimiteLista(100);
+  }, [q, vista]);
+
+  useEffect(() => {
+    if (!q) return;
+    const bajaM = alCambiar('menciones', () => setSearchTick((t) => t + 1));
+    const bajaMf = alCambiar('mencion_figuras', () => setSearchTick((t) => t + 1));
+    return () => { bajaM(); bajaMf(); };
+  }, [q]);
+
+  useEffect(() => {
+    if (!q) {
+      setResultadosBusqueda([]);
+      setMfBusqueda([]);
+      setBuscando(false);
+      return;
+    }
+    const term = q.replace(/[%*,()]/g, ' ').trim();
+    if (!term) {
+      setResultadosBusqueda([]);
+      setMfBusqueda([]);
+      setBuscando(false);
+      return;
+    }
+    let vivo = true;
+    setBuscando(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data, error } = await supabase
+          .from('menciones')
+          .select('*')
+          .eq('campana_id', cid)
+          .or(`titulo.ilike.%${term}%,resumen.ilike.%${term}%,fuente.ilike.%${term}%`)
+          .order('publicada_en', { ascending: false, nullsFirst: false })
+          .limit(200);
+        if (error) throw error;
+        const filas = (data ?? []) as Mencion[];
+        const ids = filas.map((m) => m.id);
+        let figs: MencionFigura[] = [];
+        if (ids.length) {
+          const lotes: Promise<MencionFigura[]>[] = [];
+          for (let i = 0; i < ids.length; i += 100) {
+            lotes.push(db.listar<MencionFigura>('mencion_figuras', { eq: { campana_id: cid, mencion_id: ids.slice(i, i + 100) } }));
+          }
+          figs = (await Promise.all(lotes)).flat();
+        }
+        if (vivo) {
+          setResultadosBusqueda(filas);
+          setMfBusqueda(figs);
+        }
+      } catch {
+        if (vivo) {
+          setResultadosBusqueda([]);
+          setMfBusqueda([]);
+        }
+      } finally {
+        if (vivo) setBuscando(false);
+      }
+    }, 300);
+    return () => {
+      vivo = false;
+      window.clearTimeout(timer);
+    };
+  }, [cid, q, searchTick]);
+
+  const baseMenciones = q ? resultadosBusqueda : todas;
+  const filtradas = baseMenciones.filter((m) =>
+    FILTROS.every((k) => !elegidos[k].length || valoresDe(m, k, figsDe).some((v) => elegidos[k].includes(v))),
+  );
   const items = filtradas.filter((m) => enVista(m, vista));
-  const enEstaVista = todas.filter((m) => enVista(m, vista));
+  const enEstaVista = baseMenciones.filter((m) => enVista(m, vista));
   const cuentaVista = (v: Vista) => filtradas.filter((m) => enVista(m, v)).length;
+  const totalHistorial = Math.max(totalCampana.datos, todas.length);
 
   const selId = params.get('m');
   const sel = items.find((m) => m.id === selId) ?? items[0] ?? null;
@@ -149,7 +223,7 @@ export default function Menciones() {
     const n = cuenta(k, SIN);
     return n ? [...ops, { valor: SIN, texto, cuenta: n }] : ops;
   };
-  const canales = [...new Set(todas.map((m) => m.canal))]
+  const canales = [...new Set(baseMenciones.map((m) => m.canal))]
     .map((c) => ({ valor: c, texto: c, cuenta: cuenta('canal', c) }))
     .sort((a, b) => b.cuenta - a.cuenta);
   const opciones: Record<ClaveFiltro, Opcion[]> = {
@@ -305,6 +379,11 @@ export default function Menciones() {
           <div className="m-split">
             {/* Left: dense 2-line triage list */}
             <section className="m-list" aria-label="Lista de menciones">
+              {buscando ? (
+                <div style={{ padding: '8px 16px', fontSize: '12px', color: 'var(--ink3)', borderBottom: '1px solid var(--div)', background: '#FAFBF9' }}>
+                  Buscando en todo el historial…
+                </div>
+              ) : null}
               {items.slice(0, limiteLista).map((m) => {
                 const s = sentimientoDe(m) as Sentimiento | null;
                 const est = estadoDe(m, hayCambios(m, borradores[m.id], notaDe.get(m.id) ?? null));
@@ -348,7 +427,7 @@ export default function Menciones() {
                 </div>
               ) : null}
 
-              {!items.length ? (
+              {!items.length && !buscando ? (
                 <div className="m-empty">
                   <EmptyState
                     isCompact
@@ -360,7 +439,11 @@ export default function Menciones() {
               ) : null}
 
               <footer className="m-list-foot">
-                <span>{num(items.length)} de {num(todas.length)}</span>
+                <span>
+                  {q
+                    ? `${num(items.length)} resultado${items.length === 1 ? '' : 's'} en ${num(totalHistorial)} menciones`
+                    : `${num(items.length)} de ${num(totalHistorial)} menciones`}
+                </span>
                 <span>Cuentas personales anonimizadas</span>
               </footer>
             </section>
