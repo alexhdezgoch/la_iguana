@@ -1,13 +1,12 @@
 // Configuración: términos de búsqueda y cuentas sociales por figura.
 // Lee campanas (useCampanas), terminos y v_figuras_campana. Escribe en terminos y figuras.cuentas.
 import { useMemo, useState, type FormEvent } from 'react';
-import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { StatusDot, type StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { useAcciones } from '../../shell/Acciones';
-import { useCampanas, usePagina } from '../../shell/Campana';
+import { useCampanas } from '../../shell/Campana';
 import { Carga, Confirmar } from '../../shell/Estados';
 import { Icono } from '../../shell/Iconos';
 import { db } from '../../lib/db';
@@ -338,7 +337,6 @@ const TERMINOS_CSS = `
 `;
 
 export function Terminos() {
-  usePagina('Términos y cuentas', [{ texto: 'Configuración' }]);
   const { aviso } = useAcciones();
   const { campanas, cargando: cargandoCampanas, error: errorCampanas } = useCampanas();
 
@@ -523,10 +521,10 @@ export function Terminos() {
   return (
     <Carga estados={estadosCarga}>
       <style>{TERMINOS_CSS}</style>
-      <main className="page pg-terminos">
-        <header className="tm-bar">
+      <div className="pg-terminos">
+        <div className="tm-bar">
           <div className="tm-bar-left">
-            <h1 className="tm-h1">Términos y cuentas</h1>
+            <h2 className="tm-h1">Términos y cuentas</h2>
             {cid ? (
               <span className="tm-summary">
                 <b>{activos}</b> {activos === 1 ? 'término activo' : 'términos activos'}
@@ -559,7 +557,7 @@ export function Terminos() {
               </select>
             </div>
           ) : null}
-        </header>
+        </div>
 
         {!cid ? (
           <div className="tm-empty">
@@ -674,7 +672,7 @@ export function Terminos() {
                             </td>
                             <td>
                               {t.tipo === 'Exclusión' ? (
-                                <Badge variant="warning" label="Exclusión" />
+                                <span className="cfg-tag">Exclusión</span>
                               ) : (
                                 <span>{t.tipo}</span>
                               )}
@@ -777,7 +775,7 @@ export function Terminos() {
                                 <span className="tm-fig-name">{f.nombre}</span>
                                 <span className="tm-fig-rel">
                                   {f.relacion === 'Propia' ? (
-                                    <Badge variant="success" label="Propia" />
+                                    <span className="cfg-tag">Propia</span>
                                   ) : (
                                     <>
                                       <StatusDot variant={REL_DOT[f.relacion] ?? 'neutral'} label={f.relacion} />
@@ -875,7 +873,7 @@ export function Terminos() {
             </section>
           </>
         )}
-      </main>
+      </div>
     </Carga>
   );
 }

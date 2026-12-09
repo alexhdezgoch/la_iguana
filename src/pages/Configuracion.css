@@ -260,6 +260,18 @@
   gap: 4px;
   white-space: nowrap;
 }
+.pg-cfg .cfg-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  border: 1px solid var(--div);
+  border-radius: 4px;
+  background: #FAFBF9;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink2);
+}
 
 @media (max-width: 780px) {
   .pg-cfg .cfg-bar,

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { supabase } from '../lib/supabase';
-import { db } from '../lib/db';
+import { alCambiar, db } from '../lib/db';
 import type { Organizacion, Persona } from '../lib/tipos';
 
 export interface Sesion {
@@ -44,10 +44,14 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
     setContextoListo(false);
     if (!uid) { setContexto(null); return; }
     let vivo = true;
-    db.rpc<{ persona: Persona; org: Organizacion } | null>('mi_contexto')
-      .then((c) => { if (vivo) { setContexto(c?.persona ? c : null); setContextoListo(true); } })
-      .catch(() => { if (vivo) { setContexto(null); setContextoListo(true); } });
-    return () => { vivo = false; };
+    const cargar = () => {
+      db.rpc<{ persona: Persona; org: Organizacion } | null>('mi_contexto')
+        .then((c) => { if (vivo) { setContexto(c?.persona ? c : null); setContextoListo(true); } })
+        .catch(() => { if (vivo) { setContexto(null); setContextoListo(true); } });
+    };
+    cargar();
+    const quitar = alCambiar('organizaciones', cargar);
+    return () => { vivo = false; quitar(); };
   }, [uid]);
 
   const valor = useMemo<Sesion>(() => ({

@@ -516,12 +516,14 @@ def execute_onboarding(spec: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(
             f"Auth user {user_id} is already linked to a persona in another organization ({by_uid[0].get('org_id')!r})."
         )
-    by_email = sb.select(
+    org_personas = sb.select(
         "personas",
-        {"org_id": f"eq.{spec['org_id']}", "email": f"ilike.{spec['email']}"},
+        {"org_id": f"eq.{spec['org_id']}"},
         select="id,org_id,email,user_id",
-        limit=1,
+        limit=1000,
     )
+    target_email = spec["email"].strip().lower()
+    by_email = [p for p in org_personas if (p.get("email") or "").strip().lower() == target_email]
     existing_persona = (by_uid[0] if by_uid else None) or (by_email[0] if by_email else None)
     persona_payload = build_persona_row(
         org_id=spec["org_id"],

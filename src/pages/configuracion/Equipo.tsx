@@ -1,5 +1,4 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSubMenu } from '@astryxdesign/core/DropdownMenu';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
@@ -7,7 +6,7 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { db } from '../../lib/db';
 import { corto, iniciales } from '../../lib/formato';
-import { useTabla } from '../../lib/hooks';
+import { useConsulta, useTabla } from '../../lib/hooks';
 import type { MiembroCampana, Persona, RolCampana } from '../../lib/tipos';
 import { useAcciones } from '../../shell/Acciones';
 import { useCampanas } from '../../shell/Campana';
@@ -43,6 +42,12 @@ export function Equipo() {
     !!org,
   );
   const miembros = useTabla<MiembroCampana>('miembros_campana', {}, !!org);
+  const conCuenta = useConsulta<string[]>(
+    () => (org && esAdmin ? db.rpc<string[]>('personas_con_cuenta', {}).catch(() => []) : Promise.resolve([])),
+    [org?.id, esAdmin],
+    [],
+  );
+  const conCuentaSet = useMemo(() => new Set(conCuenta.datos), [conCuenta.datos]);
 
   const [mostrandoForm, setMostrandoForm] = useState(false);
   const [nombre, setNombre] = useState('');
@@ -401,7 +406,7 @@ export function Equipo() {
             <tbody>
               {personas.datos.map((p) => {
                 const esYo = p.id === persona?.id;
-                const cuentaActiva = Boolean(p.user_id) || esYo;
+                const cuentaActiva = conCuentaSet.has(p.id) || Boolean(p.user_id) || esYo;
                 const asignaciones = miembrosPorPersona.get(p.id) ?? [];
                 const asignadasIds = new Set(asignaciones.map((m) => m.campana_id));
                 const disponibles = campanas.filter((c) => !asignadasIds.has(c.id));
@@ -413,8 +418,8 @@ export function Equipo() {
                       <div className="cfg-cell-main">
                         <div className="cfg-cell-title">
                           <span className="cfg-cell-strong">{p.nombre}</span>
-                          {esYo ? <Badge variant="info" label="Tú" /> : null}
-                          {!p.activa ? <Badge variant="neutral" label="Inactiva" /> : null}
+                          {esYo ? <span className="cfg-tag">Tú</span> : null}
+                          {!p.activa ? <span className="cfg-tag">Inactiva</span> : null}
                         </div>
                         <span className="cfg-cell-sub">
                           {[p.email, p.puesto].filter(Boolean).join(' · ') || 'Sin correo registrado'}
