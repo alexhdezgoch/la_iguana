@@ -37,6 +37,7 @@ type Fila = Record<string, unknown>;
  */
 const COLUMNAS: Record<string, string> = {
   personas: 'id,org_id,nombre,nombre_corto,iniciales,email,puesto,rol_org,activa,extra,creada_en',
+  pipeline_runs: 'id,campana_id,trigger,estado,platforms,window_since,window_until,received_count,inserted_count,classified_count,alerts_created,reports_created,errors,started_at,finished_at',
 };
 const cols = (tabla: string) => COLUMNAS[tabla] ?? '*';
 

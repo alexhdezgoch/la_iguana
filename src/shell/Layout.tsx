@@ -149,6 +149,12 @@ export function Layout() {
             <Item a={`${base}/reportes`} icono="reportes">Reportes</Item>
           </>
         ) : null}
+        {persona && persona.rol_org !== 'externo' ? (
+          <>
+            <div className="grp">Organización</div>
+            <Item a="/configuracion" icono="selector">Configuración</Item>
+          </>
+        ) : null}
         <div className="user">
           <span className="av" aria-hidden="true">{org?.iniciales ?? '··'}</span>
           <span className="sw-t">

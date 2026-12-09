@@ -21,6 +21,7 @@ const Temas = lazy(() => import('./pages/Temas'));
 const Alertas = lazy(() => import('./pages/Alertas'));
 const Reportes = lazy(() => import('./pages/Reportes'));
 const CampanaCompacta = lazy(() => import('./pages/CampanaCompacta'));
+const Configuracion = lazy(() => import('./pages/Configuracion'));
 
 export type SeccionCompacta = 'resumen' | 'figuras' | 'eventos' | 'menciones' | 'temas' | 'alertas';
 
@@ -44,6 +45,7 @@ function Consola() {
             <Route element={<Layout />}>
               <Route index element={<Panorama />} />
               <Route path="nueva-campana" element={<NuevaCampana />} />
+              <Route path="configuracion" element={<Configuracion />} />
               <Route path="c/:campanaId">
                 <Route index element={<Seccion nombre="resumen"><Resumen /></Seccion>} />
                 <Route path="figuras" element={<Seccion nombre="figuras"><Figuras /></Seccion>} />
