@@ -70,6 +70,10 @@ def _platform_since(
                 "campana_id": f"eq.{campana_id}",
                 "canal": f"eq.{canal}",
                 "estado": "neq.Descartada",
+                # Manual URLs have no publicada_en and NULLs sort first on desc:
+                # without these two filters one manual mention resets the watermark every run.
+                "origen": "eq.Ingesta",
+                "publicada_en": "not.is.null",
                 "order": "publicada_en.desc",
             },
             select="publicada_en",

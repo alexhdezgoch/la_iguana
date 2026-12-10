@@ -4,7 +4,7 @@ Python 3 standard-library pipeline for live data collection, classification, dai
 
 ## Environment Variables
 
-Set these variables in `.env.local`, `.env`, or `~/dev/tembo-mediave/.env`:
+Set these variables in the environment, `.env.local` or `.env` (never another project's keys):
 
 - `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (required for live database writes)
 - `TWITTERAPI_IO_KEY` (for X)

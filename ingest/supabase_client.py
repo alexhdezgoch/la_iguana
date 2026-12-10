@@ -124,6 +124,19 @@ class SupabaseClient:
         res = self._request("POST", table, params={"on_conflict": on_conflict}, body=payload, prefer=prefer)
         return res if isinstance(res, list) else []
 
+    def insert_ignore_duplicates(self, table: str, rows: list[dict[str, Any]], on_conflict: str) -> int:
+        """INSERT ... ON CONFLICT DO NOTHING, so concurrent runs cannot double-insert. Returns rows inserted."""
+        if not rows:
+            return 0
+        res = self._request(
+            "POST",
+            table,
+            params={"on_conflict": on_conflict, "select": "id"},
+            body=rows,
+            prefer="resolution=ignore-duplicates,return=representation",
+        )
+        return len(res) if isinstance(res, list) else 0
+
     def update(self, table: str, filters: dict[str, str], patch: dict[str, Any]) -> list[dict[str, Any]]:
         res = self._request("PATCH", table, params=filters, body=patch, prefer="return=representation")
         return res if isinstance(res, list) else []
@@ -216,6 +229,6 @@ class SupabaseClient:
         inserted = 0
         for i in range(0, len(to_insert), 50):
             batch = to_insert[i : i + 50]
-            res = self.insert("menciones", batch, returning=False)
-            inserted += len(batch) if res is not None else len(batch)
+            # The unique (campana_id, url) index (920) is the real guard; existing_urls() only trims the payload.
+            inserted += self.insert_ignore_duplicates("menciones", batch, on_conflict="campana_id,url")
         return {"received": len(records), "new": len(to_insert), "inserted": inserted}

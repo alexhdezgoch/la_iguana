@@ -68,6 +68,7 @@ function falla(donde: string, e: { message: string; code?: string }): never {
   // Los rechazos propios de Postgres son genéricos; los de las funciones y reglas de 850/900 ya traen un motivo legible.
   if (/row-level security|permission denied/i.test(e.message)) throw new Error('Tu rol en esta campaña no permite hacer este cambio.');
   if (e.code === '42501' || e.code === '22023') throw new Error(e.message);
+  if (e.code === '23505') throw new Error('Ya existe un registro igual. Si es una URL, ya está entre las menciones de esta campaña.');
   throw new Error(`${donde}: ${e.message}`);
 }
 
