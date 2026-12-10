@@ -38,10 +38,17 @@ def _parse_iso(ts: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _is_recurring(report: dict[str, Any]) -> bool:
+    freq = fold(str(report.get("frecuencia") or ""))
+    return any(k in freq for k in ("diari", "seman", "quincen", "mensu"))
+
+
 def _is_report_due(report: dict[str, Any], now: datetime) -> bool:
     proximo = _parse_iso(report.get("proximo_envio"))
     if proximo is None:
-        return True
+        # Only recurring reports bootstrap without a date. "Una vez" is sent on request
+        # and "Por evento" gets its date from the app; neither may fire on every run.
+        return _is_recurring(report)
     return proximo <= now
 
 
@@ -428,9 +435,9 @@ def generate_due_reports(
             envios_created += 1
             if report_id:
                 patch: dict[str, Any] = {"ultimo_envio": now_iso}
-                nxt = _next_send_time(report, now)
-                if nxt:
-                    patch["proximo_envio"] = nxt
+                # Always move proximo_envio: next slot for recurring reports, cleared for
+                # one-off / per-event ones so the next run does not send them again.
+                patch["proximo_envio"] = _next_send_time(report, now)
                 sb.update("reportes", {"id": f"eq.{report_id}"}, patch)
 
         envios_summary.append(
@@ -539,6 +546,25 @@ if __name__ == "__main__":
                     "destinatarios": [{"email": "dir@ejemplo.org"}],
                 },
                 {
+                    "id": "rep-una-vez",
+                    "campana_id": "camp-1",
+                    "nombre": "Resumen para el cliente",
+                    "tipo": "Resumen",
+                    "frecuencia": "Una vez",
+                    "estado": "Activo",
+                    "proximo_envio": None,
+                },
+                {
+                    "id": "rep-evento",
+                    "campana_id": "camp-1",
+                    "nombre": "Post-evento",
+                    "tipo": "Post-evento",
+                    "frecuencia": "Por evento",
+                    "estado": "Activo",
+                    "proximo_envio": iso_utc(now_utc - timedelta(minutes=5)),
+                    "destinatarios": [{"email": "dir@ejemplo.org"}],
+                },
+                {
                     "id": "rep-pausado",
                     "campana_id": "camp-1",
                     "nombre": "Reporte pausado",
@@ -624,19 +650,21 @@ if __name__ == "__main__":
     )
 
     dry = generate_due_reports(mock_sb, ctx, send_email=True, dry_run=True)  # type: ignore[arg-type]
-    assert dry["reports_checked"] == 2
-    assert dry["reports_due"] == 1
+    assert dry["reports_checked"] == 4  # diario, futuro, una vez, por evento (pausado filtered)
+    assert dry["reports_due"] == 2  # diario + por evento; "Una vez" without a date never auto-fires
     assert dry["envios_created"] == 0
     assert dry["emails_sent"] == 0
     assert len(mock_sb.tables["reporte_envios"]) == 0
 
     res = generate_due_reports(mock_sb, ctx, send_email=False, dry_run=False)  # type: ignore[arg-type]
-    assert res["reports_due"] == 1
-    assert res["envios_created"] == 1
+    assert res["reports_due"] == 2
+    assert res["envios_created"] == 2
     assert res["emails_sent"] == 0
-    assert len(mock_sb.tables["reporte_envios"]) == 1
+    assert len(mock_sb.tables["reporte_envios"]) == 2
+    evento = next(r for r in mock_sb.tables["reportes"] if r["id"] == "rep-evento")
+    assert evento["proximo_envio"] is None, "per-event report must not stay due after sending"
 
-    envio = mock_sb.tables["reporte_envios"][0]
+    envio = next(e for e in mock_sb.tables["reporte_envios"] if e["reporte_id"] == "rep-diario")
     assert envio["estado"] == "Pendiente de envío"
     assert envio["enviado_en"] is None
     assert envio["contenido"]["resumen"]["alertas_abiertas"] == 1

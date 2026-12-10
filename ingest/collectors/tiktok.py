@@ -263,6 +263,8 @@ def collect_tiktok(
     )
 
     records: dict[str, MentionRecord] = {}
+    success_calls = 0
+    errors: list[str] = []
 
     # 1. Videos from tracked TikTok handles
     for handle in handles:
@@ -280,7 +282,9 @@ def collect_tiktok(
                 params["start_cursor"] = cursor
             try:
                 page_payload, page_units = fetcher("/tt/user/posts", params, token)
-            except _EDRequestError:
+                success_calls += 1
+            except _EDRequestError as exc:
+                errors.append(f"@{handle} user_posts: {exc}")
                 break
             _record_spend(cfg, page_units, f"tt user_posts @{handle}")
 
@@ -338,7 +342,9 @@ def collect_tiktok(
                 params["cursor"] = cursor
             try:
                 page_payload, page_units = fetcher("/tt/keyword/search", params, token)
-            except _EDRequestError:
+                success_calls += 1
+            except _EDRequestError as exc:
+                errors.append(f"keyword {keyword!r}: {exc}")
                 break
             _record_spend(cfg, page_units, f"tt keyword_search {keyword}")
 
@@ -382,6 +388,11 @@ def collect_tiktok(
             if page_times and all(t < since_ts for t in page_times):
                 break
             cursor = next_cursor
+
+    if success_calls == 0 and errors:
+        raise RuntimeError(
+            f"EnsembleData TikTok failed on all {len(errors)} requests (first: {errors[0]})"
+        )
 
     out = sorted(records.values(), key=lambda r: r.publicada_en)
     return out

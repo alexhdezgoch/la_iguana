@@ -1,5 +1,8 @@
+set client_min_messages = warning;
 -- ====================================================================
 -- Pipeline operations: run history and vendor cost tracking
+-- Runs after 900_acceso.sql (needs public.campanas_internas()). Was 002, which
+-- failed on a fresh database because 900 had not created the function yet.
 -- ====================================================================
 
 create table if not exists public.pipeline_runs (
@@ -52,3 +55,15 @@ drop policy if exists cost_events_select on public.cost_events;
 create policy cost_events_select on public.cost_events
   for select to authenticated
   using (campana_id in (select public.campanas_internas()));
+
+-- Older runs of 900 applied the generic campana_id policies here, which let the Cliente
+-- role read vendor spend and Análisis write run logs. Remove them if present.
+do $$
+declare t text; accion text;
+begin
+  foreach t in array array['pipeline_runs', 'cost_events'] loop
+    foreach accion in array array['_lee','_alta','_cambia','_baja'] loop
+      execute format('drop policy if exists %I on public.%I', t || accion, t);
+    end loop;
+  end loop;
+end $$;
