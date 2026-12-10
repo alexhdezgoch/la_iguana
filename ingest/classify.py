@@ -5,17 +5,21 @@ import concurrent.futures
 import json
 import re
 import threading
-import urllib.error
-import urllib.request
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
-from .env import get_env
+from . import llm
 from .models import CARACAS_TZ, CampaignContext
 from .supabase_client import SupabaseClient
 from .text_utils import clean_whitespace, estimate_importancia, fold
 
 VALID_SENTIMIENTOS = ("Favorable", "Neutral", "Desfavorable")
+SENTIMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"sentimiento": {"type": "string", "enum": list(VALID_SENTIMIENTOS)}},
+    "required": ["sentimiento"],
+    "additionalProperties": False,
+}
 
 SPANISH_STOPWORDS = {
     "a", "al", "algo", "ante", "asi", "aun", "bajo", "cada", "como", "con",
@@ -805,74 +809,43 @@ def classify_sentiment_llm(
     timeout: int = 20,
     errors: list[str] | None = None,
 ) -> str | None:
-    """Optional OpenAI-compatible sentiment classifier. Returns None on unavailability/error.
+    """Claude sentiment classifier (claude-haiku-5-5 by default). Returns None on unavailability/error.
 
     When ``errors`` is given, the reason for every failed call is appended to it so the
     caller can surface it instead of silently falling back to the lexicon.
     """
-    api_key = get_env("OPENAI_API_KEY")
-    if not api_key:
-        if errors is not None:
-            errors.append("OPENAI_API_KEY is not set")
-        return None
-
-    base_url = (get_env("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
-    model = get_env("OPENAI_MODEL") or "gpt-4o-mini"
-
     target = f" respecto a {figura_nombre}" if figura_nombre else ""
-    payload = {
-        "model": model,
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Eres un analista de comunicación política en español. "
-                    "Clasifica el sentimiento de la mención exactamente como "
-                    "'Favorable', 'Neutral' o 'Desfavorable'. "
-                    'Responde únicamente JSON válido: {"sentimiento": "..."}'
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Clasifica el sentimiento{target} del siguiente texto:\n{text[:1500]}",
-            },
-        ],
-    }
-
-    req = urllib.request.Request(
-        f"{base_url}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        content = body["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
-        sent = parsed.get("sentimiento")
-        if sent in VALID_SENTIMIENTOS:
-            return sent
+        parsed = llm.complete_json(
+            model=llm.sentiment_model(),
+            system=(
+                "Eres un analista de comunicación política en español. "
+                "Clasifica el sentimiento de una mención (noticia o publicación en redes) "
+                "como 'Favorable', 'Neutral' o 'Desfavorable'. Si se indica una figura, "
+                "evalúa el sentimiento hacia esa figura, no el tono general del texto."
+            ),
+            user=f"Clasifica el sentimiento{target} del siguiente texto:\n{text[:1500]}",
+            schema=SENTIMENT_SCHEMA,
+            max_tokens=1024,
+            effort="low",
+        )
+    except llm.LLMUnavailable as exc:
         if errors is not None:
-            errors.append(f"LLM returned an invalid label: {str(sent)[:60]!r}")
-    except urllib.error.HTTPError as exc:
-        if errors is not None:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")[:200]
-            except Exception:
-                pass
-            errors.append(f"LLM HTTP {exc.code}: {detail}")
+            errors.append(str(exc))
         return None
-    except (urllib.error.URLError, KeyError, IndexError, ValueError, TimeoutError, OSError) as exc:
+    except (ValueError, KeyError) as exc:
         if errors is not None:
-            errors.append(f"LLM {type(exc).__name__}: {str(exc)[:200]}")
+            errors.append(f"LLM bad response: {str(exc)[:200]}")
         return None
+    except Exception as exc:  # SDK API/connection errors
+        if errors is not None:
+            errors.append(llm.describe_error(exc))
+        return None
+    sent = parsed.get("sentimiento")
+    if sent in VALID_SENTIMIENTOS:
+        return sent
+    if errors is not None:
+        errors.append(f"LLM returned an invalid label: {str(sent)[:60]!r}")
     return None
 
 

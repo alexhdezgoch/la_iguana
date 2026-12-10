@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       use_llm:
-        description: "Use OpenAI LLM for sentiment and Narrativas naming"
+        description: "Use Claude for sentiment and Narrativas naming"
         type: boolean
         default: true
 
@@ -53,6 +53,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install ingest dependencies
+        run: python3 -m pip install --quiet -r ingest/requirements.txt
+
       - name: Run offline wiring self-test
         run: python3 -m ingest.run --selftest
 
@@ -64,7 +67,7 @@ jobs:
           ENSEMBLEDATA_KEY: ${{ secrets.ENSEMBLEDATA_KEY }}
           APIFY_API_KEY: ${{ secrets.APIFY_API_KEY }}
           BRIGHTDATA_KEY: ${{ secrets.BRIGHTDATA_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
         run: |
           CAMPAIGN="${{ github.event.inputs.campaign || 'all' }}"

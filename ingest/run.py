@@ -113,6 +113,9 @@ def _run_errors(summary: dict[str, Any]) -> dict[str, str]:
             f"{classify['llm_errors']} of {classify.get('llm_requested', 0)} LLM calls failed. "
             f"First error: {classify.get('llm_error_sample', 'unknown')}"
         )
+    narrativas = summary.get("post", {}).get("narrativas", {}) or {}
+    if narrativas.get("llm_error"):
+        errors["llm_narrativas"] = f"Narrativa naming fell back to keywords: {narrativas['llm_error']}"
     if classify.get("update_errors"):
         errors["classify_update"] = (
             f"{classify['update_errors']} mention updates failed. "
@@ -389,6 +392,9 @@ def _run_selftest() -> None:
         dry_run=True,
         spend=SpendGuard(max_usd=1.0),
     )
+    from .llm import _run_selftest as _llm_selftest
+
+    _llm_selftest()
     for name, fn in COLLECTORS.items():
         res = fn(ctx, cfg)
         assert isinstance(res, list) and len(res) == 0, f"{name} dry_run should return []"
