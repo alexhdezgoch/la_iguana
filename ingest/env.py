@@ -10,11 +10,8 @@ LA_IGUANA_ENV_PATHS = [
     Path("/Users/alejandrohernandez/dev/la-iguana/app/.env.production"),
 ]
 
-VENDOR_FALLBACK_PATHS = [
-    Path("/Users/alejandrohernandez/dev/tembo-mediave/.env"),
-]
-
-DEFAULT_ENV_PATHS = LA_IGUANA_ENV_PATHS + VENDOR_FALLBACK_PATHS
+# Wana never reads another project's .env: vendor keys must be Wana's own (separate billing).
+DEFAULT_ENV_PATHS = LA_IGUANA_ENV_PATHS
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -38,8 +35,8 @@ def get_env(
 ) -> str | None:
     """Resolve an env var from process env first, then local .env files.
 
-    When local_only=True, only La Iguana's own .env files are searched so
-    Supabase credentials never leak from Tembo's .env.
+    Only Wana's own .env files are searched. local_only is kept for callers
+    and now behaves the same as the default.
     """
     val = os.environ.get(name)
     if val:

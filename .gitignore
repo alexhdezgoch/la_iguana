@@ -9,3 +9,4 @@ shots
 rig/.run
 __pycache__/
 *.pyc
+*.tsbuildinfo

@@ -36,7 +36,8 @@ on:
         default: true
 
 concurrency:
-  group: la-iguana-ingest-${{ github.event.inputs.campaign || 'all' }}
+  # One group for every run: a manual run and the cron must never write menciones at the same time.
+  group: la-iguana-ingest
   cancel-in-progress: false
 
 jobs:
