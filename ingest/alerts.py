@@ -256,7 +256,7 @@ def evaluate_alert_rules(
     """Evaluate active alert rules for a campaign and create non-duplicate alerts."""
     now = datetime.now(timezone.utc)
     now_iso = iso_utc(now)
-    cutoff_24h = now - timedelta(hours=24)
+    cutoff_30d_iso = iso_utc(now - timedelta(days=30))
 
     rules = sb.select(
         "reglas_alerta",
@@ -264,18 +264,21 @@ def evaluate_alert_rules(
     )
     metricas_rows = sb.select("figura_metricas", {"campana_id": f"eq.{ctx.campana_id}"})
     series_rows = sb.select("series_diarias", {"campana_id": f"eq.{ctx.campana_id}"})
-    existing_alerts = sb.select("alertas", {"campana_id": f"eq.{ctx.campana_id}"})
+    open_states = ",".join(f'"{e}"' for e in sorted(OPEN_ALERT_STATES))
+    existing_alerts = sb.select(
+        "alertas",
+        {"campana_id": f"eq.{ctx.campana_id}", "estado": f"in.({open_states})"},
+        select="id,regla_id,figura_id,disparos",
+    )
 
     metricas_by_figura = _select_latest_metrics(metricas_rows)
     series_by_figura = _group_series_by_figura(series_rows)
 
-    open_recent_keys: set[tuple[str | None, str | None]] = set()
+    # While an alert for (rule, figure) is open, a new trigger folds into it
+    # ("3 disparos") instead of creating a copy, however old the open alert is.
+    open_by_key: dict[tuple[str | None, str | None], dict[str, Any]] = {}
     for al in existing_alerts:
-        if al.get("estado") not in OPEN_ALERT_STATES:
-            continue
-        det = _parse_iso(al.get("detectada_en"))
-        if det is not None and det >= cutoff_24h:
-            open_recent_keys.add((al.get("regla_id"), al.get("figura_id")))
+        open_by_key.setdefault((al.get("regla_id"), al.get("figura_id")), al)
 
     triggered_alerts: list[dict[str, Any]] = []
     skipped_duplicates = 0
@@ -320,8 +323,17 @@ def evaluate_alert_rules(
                 continue
 
             dedup_key = (rule_id, fid)
-            if dedup_key in open_recent_keys:
+            open_alert = open_by_key.get(dedup_key)
+            if open_alert is not None:
                 skipped_duplicates += 1
+                rule_triggers += 1
+                if not dry_run and open_alert.get("id"):
+                    open_alert["disparos"] = int(open_alert.get("disparos") or 1) + 1
+                    sb.update(
+                        "alertas",
+                        {"id": f"eq.{open_alert['id']}"},
+                        {"disparos": open_alert["disparos"], "valor": valor_label},
+                    )
                 continue
 
             umbral_label = _format_threshold(metrica, operador, umbral, condicion)
@@ -358,13 +370,13 @@ def evaluate_alert_rules(
                 },
             }
 
-            open_recent_keys.add(dedup_key)
             triggered_alerts.append(alert_row)
             rule_triggers += 1
 
             if not dry_run:
                 created = sb.insert("alertas", alert_row, returning=True)
                 inserted_count += 1
+                open_by_key[dedup_key] = created[0] if created else dict(alert_row)
                 if created and created[0].get("id"):
                     sb.insert(
                         "alerta_actividad",
@@ -378,13 +390,18 @@ def evaluate_alert_rules(
                     )
 
         if rule_triggers > 0 and not dry_run and rule_id:
-            prev_30d = int(rule.get("disparos_30d") or 0)
+            # Triggers of alerts detected in the last 30 days (folded repeats included).
+            recent = sb.select(
+                "alertas",
+                {"regla_id": f"eq.{rule_id}", "detectada_en": f"gte.{cutoff_30d_iso}"},
+                select="disparos",
+            )
             sb.update(
                 "reglas_alerta",
                 {"id": f"eq.{rule_id}"},
                 {
                     "ultimo_disparo": now_iso,
-                    "disparos_30d": prev_30d + rule_triggers,
+                    "disparos_30d": sum(int(a.get("disparos") or 1) for a in recent),
                 },
             )
 
@@ -424,6 +441,11 @@ if __name__ == "__main__":
                             rows = [r for r in rows if r.get(col) is False]
                         else:
                             rows = [r for r in rows if str(r.get(col)) == target]
+                    elif expr.startswith("in.("):
+                        allowed = {v.strip().strip('"') for v in expr[4:-1].split(",")}
+                        rows = [r for r in rows if str(r.get(col)) in allowed]
+                    elif expr.startswith("gte."):
+                        rows = [r for r in rows if str(r.get(col) or "") >= expr[4:]]
             if limit is not None:
                 rows = rows[:limit]
             return rows
@@ -581,14 +603,26 @@ if __name__ == "__main__":
                 },
             ],
             "alertas": [
-                # Existing open alert within 24h for (r-riesgo, fig-rival) -> must be skipped
+                # Open alert for (r-riesgo, fig-rival) detected 3 days ago: a new
+                # trigger must fold into it, not create a copy (the old 24 h window did).
                 {
                     "id": "existing-1",
                     "campana_id": "camp-1",
                     "regla_id": "r-riesgo",
                     "figura_id": "fig-rival",
                     "estado": "En revisión",
-                    "detectada_en": iso_utc(now_utc - timedelta(hours=3)),
+                    "disparos": 1,
+                    "detectada_en": iso_utc(now_utc - timedelta(days=3)),
+                },
+                # Resolved alert for the same pair: closed, so it never absorbs triggers.
+                {
+                    "id": "closed-1",
+                    "campana_id": "camp-1",
+                    "regla_id": "r-riesgo",
+                    "figura_id": "fig-rival",
+                    "estado": "Resuelta",
+                    "disparos": 4,
+                    "detectada_en": iso_utc(now_utc - timedelta(days=40)),
                 }
             ],
             "alerta_actividad": [],
@@ -608,24 +642,31 @@ if __name__ == "__main__":
     assert dry["skipped_duplicates"] == 1
     assert dry["triggered"] == 3
     assert dry["inserted"] == 0
-    assert len(mock_sb.tables["alertas"]) == 1
+    assert len(mock_sb.tables["alertas"]) == 2
+    assert mock_sb.tables["alertas"][0]["disparos"] == 1  # dry run writes nothing
 
     res = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
     assert res["triggered"] == 3
     assert res["inserted"] == 3
     assert res["skipped_duplicates"] == 1
-    assert len(mock_sb.tables["alertas"]) == 4
+    assert len(mock_sb.tables["alertas"]) == 5
     assert len(mock_sb.tables["alerta_actividad"]) == 3
+    existing = next(a for a in mock_sb.tables["alertas"] if a["id"] == "existing-1")
+    assert existing["disparos"] == 2
 
     # Re-running immediately must deduplicate all 4 triggered alerts.
     res2 = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
     assert res2["triggered"] == 0
     assert res2["inserted"] == 0
     assert res2["skipped_duplicates"] == 4
+    assert len(mock_sb.tables["alertas"]) == 5
+    assert existing["disparos"] == 3
 
-    # Verify regla counters updated
+    # disparos_30d counts triggers of alerts detected in the last 30 days, not a running total.
     r_neg = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-neg")
-    assert r_neg["disparos_30d"] == 1
+    assert r_neg["disparos_30d"] == 2  # one alert, created then folded once
     assert r_neg["ultimo_disparo"] is not None
+    r_riesgo = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-riesgo")
+    assert r_riesgo["disparos_30d"] == 3  # existing-1 now at 3; the 40-day-old closed alert is out
 
     print("alerts.py self-test OK:", {k: v for k, v in res.items() if k != "alerts"})
