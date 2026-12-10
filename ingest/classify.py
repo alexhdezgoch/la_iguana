@@ -1,8 +1,10 @@
 """Mention classifier: entity attribution (figuras, temas, narrativas, eventos) and sentiment."""
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
 from datetime import date, datetime, time, timedelta, timezone
@@ -801,10 +803,17 @@ def classify_sentiment_llm(
     text: str,
     figura_nombre: str | None = None,
     timeout: int = 20,
+    errors: list[str] | None = None,
 ) -> str | None:
-    """Optional OpenAI-compatible sentiment classifier. Returns None on unavailability/error."""
+    """Optional OpenAI-compatible sentiment classifier. Returns None on unavailability/error.
+
+    When ``errors`` is given, the reason for every failed call is appended to it so the
+    caller can surface it instead of silently falling back to the lexicon.
+    """
     api_key = get_env("OPENAI_API_KEY")
     if not api_key:
+        if errors is not None:
+            errors.append("OPENAI_API_KEY is not set")
         return None
 
     base_url = (get_env("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
@@ -849,9 +858,64 @@ def classify_sentiment_llm(
         sent = parsed.get("sentimiento")
         if sent in VALID_SENTIMIENTOS:
             return sent
-    except (urllib.error.URLError, urllib.error.HTTPError, KeyError, IndexError, ValueError, TimeoutError):
+        if errors is not None:
+            errors.append(f"LLM returned an invalid label: {str(sent)[:60]!r}")
+    except urllib.error.HTTPError as exc:
+        if errors is not None:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:200]
+            except Exception:
+                pass
+            errors.append(f"LLM HTTP {exc.code}: {detail}")
+        return None
+    except (urllib.error.URLError, KeyError, IndexError, ValueError, TimeoutError, OSError) as exc:
+        if errors is not None:
+            errors.append(f"LLM {type(exc).__name__}: {str(exc)[:200]}")
         return None
     return None
+
+
+LLM_WORKERS = 8
+UPDATE_WORKERS = 8
+# Stop calling the LLM once this many calls in a row have failed: a bad key or empty
+# balance should cost one batch of errors, not one timeout per pending mention.
+LLM_BREAKER_THRESHOLD = 20
+
+
+def _run_llm_batch(
+    jobs: list[tuple[str, str, str | None]],
+) -> tuple[dict[str, str | None], list[str]]:
+    """Classify (mention_id, text, figura_nombre) jobs concurrently with a circuit breaker."""
+    results: dict[str, str | None] = {}
+    errors: list[str] = []
+    lock = threading.Lock()
+    state = {"consecutive_failures": 0, "open": False}
+
+    def _one(job: tuple[str, str, str | None]) -> None:
+        mid, text, figura = job
+        with lock:
+            if state["open"]:
+                return
+        local_errors: list[str] = []
+        sent = classify_sentiment_llm(text, figura_nombre=figura, errors=local_errors)
+        with lock:
+            results[mid] = sent
+            if sent is None:
+                errors.extend(local_errors or ["LLM returned no label"])
+                state["consecutive_failures"] += 1
+                if state["consecutive_failures"] >= LLM_BREAKER_THRESHOLD:
+                    state["open"] = True
+            else:
+                state["consecutive_failures"] = 0
+
+    if not jobs:
+        return results, errors
+    with concurrent.futures.ThreadPoolExecutor(max_workers=LLM_WORKERS) as pool:
+        list(pool.map(_one, jobs))
+    if state["open"]:
+        errors.insert(0, f"LLM circuit breaker opened after {LLM_BREAKER_THRESHOLD} consecutive failures")
+    return results, errors
 
 
 def _sentiment_for_figure_context(
@@ -907,8 +971,36 @@ def classify_pending_mentions(
     evento_matchers = _build_evento_matchers(ctx)
     figura_names = {f["id"]: f.get("nombre") for f in ctx.figuras if f.get("id")}
 
-    llm_enabled = bool(use_llm and get_env("OPENAI_API_KEY"))
+    llm_enabled = bool(use_llm)
     mencion_figuras_rows: list[dict[str, Any]] = []
+    updates: list[tuple[str, dict[str, Any]]] = []
+    llm_results: dict[str, str | None] = {}
+    if llm_enabled and not dry_run:
+        jobs: list[tuple[str, str, str | None]] = []
+        for mention in pending:
+            mid = mention.get("id")
+            if not mid or mention.get("estado") != "Por procesar":
+                continue
+            if mention.get("sentimiento") in VALID_SENTIMIENTOS:
+                continue
+            titulo_m = clean_whitespace(mention.get("titulo"))
+            resumen_m = clean_whitespace(mention.get("resumen"))
+            text_m = f"{titulo_m}. {resumen_m}".strip(". ")
+            primary_m, _ = _match_figuras(
+                fold(titulo_m),
+                fold(resumen_m),
+                fold(clean_whitespace(mention.get("fuente"))),
+                figura_matchers,
+                existing_figura_id=mention.get("figura_id"),
+            )
+            jobs.append((mid, text_m, figura_names.get(primary_m) if primary_m else None))
+        llm_results, llm_errors = _run_llm_batch(jobs)
+        summary["llm_requested"] = len(jobs)
+        summary["llm_errors"] = len(llm_errors)
+        if llm_errors:
+            summary["llm_error_sample"] = llm_errors[0]
+        if jobs and not any(v is not None for v in llm_results.values()):
+            summary["llm_failed"] = True
 
     for mention in pending:
         if mention.get("estado") != "Por procesar":
@@ -956,11 +1048,8 @@ def classify_pending_mentions(
 
         existing_sentimiento = mention.get("sentimiento")
         sentimiento: str | None = existing_sentimiento if existing_sentimiento in VALID_SENTIMIENTOS else None
-        if llm_enabled and mention.get("estado") == "Por procesar" and not mention.get("sentimiento"):
-            sentimiento = classify_sentiment_llm(
-                full_text,
-                figura_nombre=figura_names.get(primary_figura_id) if primary_figura_id else None,
-            )
+        if sentimiento is None and mention_id and mention_id in llm_results:
+            sentimiento = llm_results[mention_id]
             if sentimiento is not None:
                 summary["llm_used"] += 1
 
@@ -1000,11 +1089,26 @@ def classify_pending_mentions(
                 )
 
         if not dry_run and mention_id:
-            sb.update("menciones", {"id": f"eq.{mention_id}"}, patch)
-            summary["updated"] += 1
+            updates.append((mention_id, patch))
 
         summary["processed"] += 1
         summary["by_sentimiento"][sentimiento] += 1
+
+    if updates:
+        # One PATCH per mention (each row gets its own patch), run concurrently so a
+        # few thousand pending mentions don't take tens of minutes.
+        def _apply(item: tuple[str, dict[str, Any]]) -> None:
+            mid, body = item
+            sb.update("menciones", {"id": f"eq.{mid}"}, body)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=UPDATE_WORKERS) as pool:
+            for fut in concurrent.futures.as_completed([pool.submit(_apply, u) for u in updates]):
+                try:
+                    fut.result()
+                    summary["updated"] += 1
+                except Exception as exc:
+                    summary["update_errors"] = summary.get("update_errors", 0) + 1
+                    summary.setdefault("update_error_sample", str(exc)[:300])
 
     if not dry_run and mencion_figuras_rows:
         for i in range(0, len(mencion_figuras_rows), 50):

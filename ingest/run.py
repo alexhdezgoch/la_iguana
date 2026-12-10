@@ -88,6 +88,59 @@ def _platform_since(
     return fallback_since
 
 
+STALE_RUN_HOURS = 2
+
+
+def _run_errors(summary: dict[str, Any]) -> dict[str, str]:
+    """Collector errors plus post-processing failures that would otherwise be silent."""
+    errors = {
+        k: v["error"]
+        for k, v in summary.get("collect", {}).items()
+        if isinstance(v, dict) and "error" in v
+    }
+    classify = summary.get("post", {}).get("classify", {}) or {}
+    if classify.get("llm_failed"):
+        errors["llm"] = (
+            f"LLM sentiment failed for all {classify.get('llm_requested', 0)} mentions; "
+            f"lexicon fallback used. First error: {classify.get('llm_error_sample', 'unknown')}"
+        )
+    elif classify.get("llm_errors"):
+        errors["llm"] = (
+            f"{classify['llm_errors']} of {classify.get('llm_requested', 0)} LLM calls failed. "
+            f"First error: {classify.get('llm_error_sample', 'unknown')}"
+        )
+    if classify.get("update_errors"):
+        errors["classify_update"] = (
+            f"{classify['update_errors']} mention updates failed. "
+            f"First error: {classify.get('update_error_sample', 'unknown')}"
+        )
+    return errors
+
+
+def _annotate(campana_id: str, errors: dict[str, str]) -> None:
+    """Emit GitHub Actions annotations so failures show on the run page, not only in JSON."""
+    for key, msg in errors.items():
+        clean = str(msg).replace("\r", " ").replace("\n", " ")
+        print(f"::error title={campana_id} {key}::{clean}", flush=True)
+
+
+def _close_stale_runs(sb: SupabaseClient, campana_id: str, now: datetime) -> None:
+    """Mark runs still 'running' after STALE_RUN_HOURS as failed (job was killed mid-run)."""
+    cutoff = (now - timedelta(hours=STALE_RUN_HOURS)).isoformat()
+    try:
+        sb.update(
+            "pipeline_runs",
+            {"campana_id": f"eq.{campana_id}", "estado": "eq.running", "started_at": f"lt.{cutoff}"},
+            {
+                "estado": "failed",
+                "errors": {"runner": "Run did not finish (job timed out or was cancelled)"},
+                "finished_at": now.isoformat(),
+            },
+        )
+    except Exception:
+        pass
+
+
 def _start_ops_run(
     sb: SupabaseClient,
     campana_id: str,
@@ -128,11 +181,7 @@ def _finish_ops_run(
 ) -> None:
     if dry_run or not run_id:
         return
-    errors = {
-        k: v["error"]
-        for k, v in summary.get("collect", {}).items()
-        if isinstance(v, dict) and "error" in v
-    }
+    errors = _run_errors(summary)
     estado = "partial" if errors else "completed"
     try:
         sb.update(
@@ -189,6 +238,8 @@ def run_pipeline(
 ) -> dict[str, Any]:
     ctx = sb.load_campaign_context(campana_id)
     spend = SpendGuard(max_usd=max_spend)
+    if not dry_run:
+        _close_stale_runs(sb, campana_id, datetime.now(timezone.utc))
     run_id = _start_ops_run(sb, campana_id, platforms, since, until, trigger, dry_run)
 
     summary: dict[str, Any] = {
@@ -312,6 +363,8 @@ def run_pipeline(
 
     summary["spend_usd"] = round(spend.spent_usd, 4)
     summary["spend_ledger"] = spend.ledger
+    summary["errors"] = _run_errors(summary)
+    _annotate(campana_id, summary["errors"])
     _finish_ops_run(sb, run_id, campana_id, summary, spend, dry_run)
     return summary
 
