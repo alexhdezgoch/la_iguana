@@ -1,6 +1,6 @@
 # La Iguana Ingestion and Backend Workers
 
-Python 3 standard-library pipeline for live data collection, classification, daily rollups, alerts, and reports. No pip packages are required.
+Python 3 pipeline for live data collection, classification, daily rollups, alerts, and reports. The only pip package is the Anthropic SDK (`pip install -r ingest/requirements.txt`), used for `--use-llm`; self-tests and dry runs work without it.
 
 ## Environment Variables
 
@@ -11,7 +11,7 @@ Set these variables in the environment, `.env.local` or `.env` (never another pr
 - `ENSEMBLEDATA_KEY` (for Instagram and TikTok)
 - `APIFY_API_KEY` (for YouTube)
 - `BRIGHTDATA_KEY` (for Facebook)
-- `OPENAI_API_KEY` (optional, for `--use-llm` sentiment classification)
+- `ANTHROPIC_API_KEY` (optional, for `--use-llm`: sentiment with `claude-haiku-5-5`, narrativa naming with `claude-sonnet-5-5`; override with `ANTHROPIC_SENTIMENT_MODEL` / `ANTHROPIC_NARRATIVAS_MODEL`)
 - `RESEND_API_KEY` (optional, for `--send-email` report delivery)
 
 ## Commands

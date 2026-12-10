@@ -7,12 +7,11 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .env import get_env
+from . import llm
 from .models import CampaignContext
 from .supabase_client import SupabaseClient
 from .text_utils import fold
@@ -43,45 +42,54 @@ def _parse_iso(val: str | None) -> datetime | None:
         return None
 
 
-def _llm_name_clusters(clusters: list[dict[str, Any]], api_key: str) -> dict[str, dict[str, str]]:
-    """Optionally ask an OpenAI-compatible model to name candidate storyline clusters."""
+DIRECCIONES = ("Favorable", "Desfavorable", "Sin dirección", "Posicionamiento")
+NARRATIVAS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "nombre": {"type": "string"},
+                    "direccion": {"type": "string", "enum": ["Favorable", "Desfavorable", "Sin dirección"]},
+                },
+                "required": ["key", "nombre", "direccion"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["items"],
+    "additionalProperties": False,
+}
+
+
+def _llm_name_clusters(clusters: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """Ask Claude (claude-sonnet-5-5 by default) to name candidate storyline clusters."""
     prompt_items = [
         {"key": c["key"], "count": c["count"], "samples": c["samples"][:4]}
         for c in clusters[:8]
     ]
-    body = {
-        "model": get_env("INGEST_LLM_MODEL", "gpt-4o-mini"),
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Eres analista político. Convierte cada grupo de menciones en una narrativa "
-                    "corta en español neutro (3 a 6 palabras) y dirección ('Favorable', 'Desfavorable' o 'Sin dirección'). "
-                    "Devuelve JSON: {\"items\": [{\"key\": \"...\", \"nombre\": \"...\", \"direccion\": \"Favorable|Desfavorable|Sin dirección\"}]}."
-                ),
-            },
-            {"role": "user", "content": json.dumps(prompt_items, ensure_ascii=False)},
-        ],
-    }
-    req = urllib.request.Request(
-        get_env("OPENAI_BASE_URL", "https://api.openai.com/v1") + "/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        method="POST",
+    parsed = llm.complete_json(
+        model=llm.narrativas_model(),
+        system=(
+            "Eres analista político. Convierte cada grupo de menciones en una narrativa "
+            "corta en español neutro (3 a 6 palabras) y su dirección: 'Favorable', "
+            "'Desfavorable' o 'Sin dirección'. Conserva cada 'key' tal cual."
+        ),
+        user=json.dumps(prompt_items, ensure_ascii=False),
+        schema=NARRATIVAS_SCHEMA,
+        max_tokens=4096,
+        effort="medium",
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    content = data["choices"][0]["message"]["content"]
-    parsed = json.loads(content)
     out: dict[str, dict[str, str]] = {}
     for item in parsed.get("items", []):
         k = item.get("key")
         if k:
             out[k] = {
                 "nombre": str(item.get("nombre") or k)[:80],
-                "direccion": item.get("direccion") if item.get("direccion") in ("Favorable", "Desfavorable", "Sin dirección", "Posicionamiento") else "Sin dirección",
+                "direccion": item.get("direccion") if item.get("direccion") in DIRECCIONES else "Sin dirección",
             }
     return out
 
@@ -161,17 +169,19 @@ def detect_narrativas(
             break
 
     llm_used = False
-    api_key = get_env("OPENAI_API_KEY") if use_llm else None
-    if api_key and candidates and not dry_run:
+    llm_error: str | None = None
+    if use_llm and candidates and not dry_run:
         try:
-            named = _llm_name_clusters(candidates, api_key)
+            named = _llm_name_clusters(candidates)
             for c in candidates:
                 if c["key"] in named:
                     c["nombre"] = named[c["key"]]["nombre"]
                     c["direccion"] = named[c["key"]]["direccion"]
             llm_used = True
-        except Exception:
-            pass
+        except llm.LLMUnavailable as exc:
+            llm_error = str(exc)
+        except Exception as exc:
+            llm_error = llm.describe_error(exc)
 
     existing = {fold(n.get("nombre")): n for n in ctx.narrativas if n.get("nombre")}
     created = 0
@@ -223,6 +233,7 @@ def detect_narrativas(
         "updated": updated,
         "mentions_linked": mentions_linked,
         "llm_used": llm_used,
+        "llm_error": llm_error,
         "dry_run": dry_run,
     }
 
