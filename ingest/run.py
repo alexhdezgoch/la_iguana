@@ -24,6 +24,7 @@ from .collectors.x import collect_x
 from .collectors.youtube import collect_youtube
 from .models import CampaignContext, MentionRecord, RunConfig, SpendGuard
 from .narrativas import detect_narrativas
+from .detalles import recompute_detalles
 from .reports import generate_due_reports
 from .rollup import recompute_rollups
 from .supabase_client import SupabaseClient
@@ -365,6 +366,7 @@ def run_pipeline(
         summary["post"]["classify"] = classify_pending_mentions(sb, ctx, dry_run=dry_run, use_llm=use_llm)
         summary["post"]["narrativas"] = detect_narrativas(sb, ctx, use_llm=use_llm, dry_run=dry_run)
         summary["post"]["rollup"] = recompute_rollups(sb, ctx, dry_run=dry_run)
+        summary["post"]["detalles"] = recompute_detalles(sb, ctx, dry_run=dry_run)
         summary["post"]["alerts"] = evaluate_alert_rules(sb, ctx, dry_run=dry_run)
         summary["post"]["reports"] = generate_due_reports(sb, ctx, send_email=send_email, dry_run=dry_run)
 
