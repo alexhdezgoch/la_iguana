@@ -455,6 +455,8 @@ def evaluate_alert_rules(
 
 if __name__ == "__main__":
     # Offline self-test using an in-memory mock SupabaseClient.
+    import copy
+
     class _MockSupabase:
         def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
             self.tables = {k: [dict(r) for r in v] for k, v in tables.items()}
@@ -699,6 +701,23 @@ if __name__ == "__main__":
     assert len(mock_sb.tables["alertas"]) == 5
     assert existing["disparos"] == 3
 
+    # The rival's risk drops below the threshold: the untouched "Nueva" alert for r-neto closes
+    # itself, while existing-1 ("En revisión", a person took it) stays open.
+    sb_c = _MockSupabase(copy.deepcopy(mock_sb.tables))
+    existing_c = next(a for a in sb_c.tables["alertas"] if a["id"] == "existing-1")
+    rival = next(m for m in sb_c.tables["figura_metricas"] if m["figura_id"] == "fig-rival")
+    rival_prev = dict(rival)
+    rival.update({"riesgo": 50, "neto": 5, "desfavorable": 20})
+    res3 = evaluate_alert_rules(sb_c, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res3["auto_resolved"] == 2, res3  # r-neto and r-neg on the rival
+    assert existing_c["estado"] == "En revisión"
+    cerradas = [a for a in sb_c.tables["alertas"] if a.get("motivo_cierre", "").startswith("Se cerró sola")]
+    assert len(cerradas) == 2 and all(a["estado"] == "Resuelta" for a in cerradas)
+    # It crosses again: a fresh alert, not a fold into the closed one.
+    rival.update(rival_prev)
+    res4 = evaluate_alert_rules(sb_c, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res4["inserted"] == 2, res4
+
     # disparos_30d counts triggers of alerts detected in the last 30 days, not a running total.
     r_neg = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-neg")
     assert r_neg["disparos_30d"] == 2  # one alert, created then folded once
@@ -706,19 +725,5 @@ if __name__ == "__main__":
     r_riesgo = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-riesgo")
     assert r_riesgo["disparos_30d"] == 3  # existing-1 now at 3; the 40-day-old closed alert is out
 
-    # The rival's risk drops below the threshold: the untouched "Nueva" alert for r-neto closes
-    # itself, while existing-1 ("En revisión", a person took it) stays open.
-    rival = next(m for m in mock_sb.tables["figura_metricas"] if m["figura_id"] == "fig-rival")
-    rival_prev = dict(rival)
-    rival.update({"riesgo": 50, "neto": 5, "desfavorable": 20})
-    res3 = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
-    assert res3["auto_resolved"] == 2, res3  # r-neto and r-neg on the rival
-    assert existing["estado"] == "En revisión"
-    cerradas = [a for a in mock_sb.tables["alertas"] if a.get("motivo_cierre", "").startswith("Se cerró sola")]
-    assert len(cerradas) == 2 and all(a["estado"] == "Resuelta" for a in cerradas)
-    # It crosses again: a fresh alert, not a fold into the closed one.
-    rival.update(rival_prev)
-    res4 = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
-    assert res4["inserted"] == 2, res4
 
     print("alerts.py self-test OK:", {k: v for k, v in res.items() if k != "alerts"})
