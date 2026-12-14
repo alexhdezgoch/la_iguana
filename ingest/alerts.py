@@ -725,5 +725,4 @@ if __name__ == "__main__":
     r_riesgo = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-riesgo")
     assert r_riesgo["disparos_30d"] == 3  # existing-1 now at 3; the 40-day-old closed alert is out
 
-
     print("alerts.py self-test OK:", {k: v for k, v in res.items() if k != "alerts"})
