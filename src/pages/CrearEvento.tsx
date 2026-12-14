@@ -5,7 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import './CrearEvento.css';
 import { db } from '../lib/db';
 import { useTabla } from '../lib/hooks';
-import { ESTADO_EVENTO, corto, fecha as fmtFecha, num, rango } from '../lib/formato';
+import { ESTADO_EVENTO, corto, fecha as fmtFecha, hitoDe, num, rango } from '../lib/formato';
 import type { CampanaFase, Evento, EventoMensaje, EventoParticipante, FiguraCampana, Narrativa } from '../lib/tipos';
 import { hoyDe, useCampana, usePagina } from '../shell/Campana';
 import { useAcciones } from '../shell/Acciones';
@@ -21,7 +21,8 @@ const ROLES = ['Protagonista', 'Oradora/or', 'Invitada/o', 'Adversaria/o', 'Mode
 const VENTANAS: Array<[number, string]> = [[24, '24 h'], [48, '48 h'], [72, '72 h'], [120, '5 días'], [168, '7 días']];
 const MAX_MENSAJES = 3;
 const COLOR_FASE: Record<string, string> = {
-  Precampaña: '#DDE3DC', Intercampaña: '#DDE3DC', Campaña: '#BFD6C3', Veda: '#E3CC6E', 'Jornada electoral': '#285A32', 'Post-electoral': '#C9CFC9',
+  Precampaña: '#DDE3DC', Intercampaña: '#DDE3DC', Preparación: '#DDE3DC', Campaña: '#BFD6C3', Veda: '#E3CC6E',
+  'Jornada electoral': '#285A32', 'Día clave': '#285A32', 'Post-electoral': '#C9CFC9', Seguimiento: '#C9CFC9',
 };
 
 interface Mensaje { texto: string; terminos: string[]; borrador: string }
@@ -101,21 +102,22 @@ export default function CrearEvento() {
 
   const fase = okFecha ? fases.datos.find((f) => (f.inicio ? instante(f.inicio, '00:00') <= t : true) && (f.fin ? t <= instante(f.fin, '23:59') : true) && (f.inicio || f.fin)) ?? null : null;
   const jornada = instante(campana.jornada, '00:00');
-  let textoFase = 'Elige una fecha para ubicar el evento en el calendario electoral.';
+  const hito = hitoDe(campana);
+  let textoFase = 'Elige una fecha para ubicar el evento en el calendario de la campaña.';
   if (okFecha) {
     if (fase?.nombre === 'Campaña' && fase.inicio && fase.fin) {
       const dia = Math.floor((t - instante(fase.inicio, '00:00')) / D) + 1;
       const total = Math.round((instante(fase.fin, '00:00') - instante(fase.inicio, '00:00')) / D) + 1;
       const faltan = !isNaN(jornada) ? Math.ceil((jornada - t) / D) : null;
-      textoFase = `Día ${dia} de ${total} de campaña${faltan != null && faltan > 0 ? ` · faltan ${faltan} días para la jornada del ${fmtFecha(campana.jornada, 'medio')}` : ''}.`;
+      textoFase = `Día ${dia} de ${total} de campaña${faltan != null && faltan > 0 ? ` · faltan ${faltan} días para ${hito ?? 'la fecha objetivo'} del ${fmtFecha(campana.jornada, 'medio')}` : ''}.`;
     } else if (fase?.nombre === 'Veda') textoFase = `El evento cae en la veda del ${textoVeda}.`;
-    else if (fase?.nombre === 'Jornada electoral') textoFase = 'El evento cae en la jornada electoral.';
+    else if (fase?.nombre === 'Jornada electoral' || fase?.nombre === 'Día clave') textoFase = `El evento cae el mismo día que ${hito ?? 'la fecha objetivo'}.`;
     else if (fase) textoFase = `El evento cae en ${fase.nombre.toLowerCase()}.`;
-    else textoFase = fases.datos.length ? 'El evento queda fuera de las fases del calendario de la campaña.' : 'La campaña todavía no tiene calendario electoral.';
+    else textoFase = fases.datos.length ? 'El evento queda fuera de las fases del calendario de la campaña.' : 'La campaña todavía no tiene calendario.';
   }
   const faseNombre = !okFecha ? 'Sin fecha' : fase?.nombre ?? 'Sin fase';
 
-  // Rango de la línea de tiempo: de unos días antes de hoy hasta pasada la jornada o el evento.
+  // Rango de la línea de tiempo: de unos días antes de hoy hasta pasada la fecha objetivo o el evento.
   const T0 = Math.min(HOY, okFecha ? w0 : HOY) - 5 * D;
   const T1 = Math.max(isNaN(jornada) ? HOY : jornada, okFecha ? w1 : HOY, HOY + 21 * D) + 4 * D;
   const x = (v: number) => Math.max(0, Math.min(100, ((v - T0) / (T1 - T0)) * 100));

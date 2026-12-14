@@ -15,7 +15,7 @@ from ingest.env import get_env
 from ingest.models import CampaignContext, MentionRecord, RunConfig, SpendGuard
 from ingest.text_utils import (
     clean_whitespace,
-    estimate_importancia,
+    es_cuenta_publica,
     fold,
     iso_utc,
     sanitize_fuente,
@@ -191,9 +191,11 @@ def _node_to_record(
 
     owner = node.get("owner") if isinstance(node.get("owner"), dict) else {}
     raw_author = (owner.get("username") or fallback_author or "").strip().lstrip("@")
-    is_public = bool(
-        owner.get("is_verified")
-        or (raw_author and raw_author.lower() in tracked_handles)
+    followers = _count_of(owner, "edge_followed_by", "follower_count")
+    is_public = es_cuenta_publica(
+        seguida=bool(raw_author and raw_author.lower() in tracked_handles),
+        verificada=bool(owner.get("is_verified")),
+        seguidores=followers,
     )
     fuente = sanitize_fuente(raw_author, is_public_or_media=is_public)
 
@@ -222,7 +224,10 @@ def _node_to_record(
         publicada_en=iso_utc(pub_dt),
         alcance=alcance,
         interacciones=interacciones,
-        importancia=estimate_importancia(interacciones, alcance),
+        seguidores_autor=followers,
+        me_gusta=likes,
+        comentarios=comments,
+        vistas=views,
         extra={
             "shortcode": shortcode,
             "post_type": post_type,
@@ -638,7 +643,7 @@ if __name__ == "__main__":
     assert len(hashtag_calls) == MAX_HASHTAG_QUERIES, f"Expected {MAX_HASHTAG_QUERIES} hashtag calls, got {len(hashtag_calls)}"
     assert len(tag_results) == 1
     priv_rec = tag_results[0]
-    assert priv_rec.fuente == "Cuenta pública"
+    assert priv_rec.fuente == "Cuenta personal"
     assert priv_rec.interacciones == 45
     assert priv_rec.importancia == "bajo"
 

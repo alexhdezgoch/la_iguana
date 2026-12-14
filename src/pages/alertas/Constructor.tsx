@@ -23,6 +23,8 @@ const DISPARADORES: Disparador[] = [
     valores: [3, 5, 8, 12].map((n) => ({ label: `${n} puntos`, umbral: n, texto: (w) => `Baja ${n} puntos en ${w}` })) },
   { nombre: 'Pico de menciones', desc: 'El volumen supera lo habitual para esa hora.', frase: (v) => `las menciones superan ${v}`, etiqueta: 'Las menciones superan', unidad: 'veces lo habitual', ventanas: ['1 h', '6 h', '24 h'],
     valores: [1.5, 2, 3, 5].map((n) => ({ label: `${n} veces lo habitual`, umbral: n, texto: (w) => `${n} veces lo habitual en ${w}` })) },
+  { nombre: 'Pico de impacto', desc: 'Lo que se publica sobre una figura llega a mucha más gente de lo habitual, aunque sean pocas publicaciones.', frase: (v) => `el impacto supera ${v}`, etiqueta: 'El impacto supera', unidad: 'veces lo habitual', ventanas: ['24 h'],
+    valores: [2, 3, 5, 10].map((n) => ({ label: `${n} veces lo habitual`, umbral: n, texto: (w) => `${n} veces lo habitual en ${w}` })) },
   { nombre: 'Nota en medio destacado', desc: 'Un medio de tu lista publica una nota de alto alcance. Se cuenta, nunca se valora en dinero.', frase: (v) => `una nota en medio destacado supera ${v} de alcance`, etiqueta: 'Alcance de la nota mayor a', unidad: 'alcance', ventanas: ['Por nota'],
     valores: [50000, 100000, 250000, 500000].map((n) => ({ label: num(n), umbral: n, texto: () => `Alcance mayor a ${num(n)}` })) },
   { nombre: 'Posible actividad coordinada', desc: 'Muchas cuentas recientes publican lo mismo a la vez. Nunca señala a una figura como autora.', frase: (v) => `hay posible actividad coordinada, sensibilidad ${v}`, etiqueta: 'Sensibilidad', unidad: 'sensibilidad', ventanas: VENT,

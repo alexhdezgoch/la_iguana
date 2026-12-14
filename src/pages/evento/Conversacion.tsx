@@ -4,7 +4,7 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { useTabla } from '../../lib/hooks';
-import { compacto, cuando, num } from '../../lib/formato';
+import { autorDe, compacto, cuando, impacto, num } from '../../lib/formato';
 import { ALERTAS_ABIERTAS, type Alerta, type Evento, type Mencion } from '../../lib/tipos';
 import { useCampana } from '../../shell/Campana';
 import { COLOR_LADO, resultadosDe } from './util';
@@ -26,7 +26,8 @@ export function Conversacion({ evento, hoy }: { evento: Evento; hoy: string }) {
   const menciones = useTabla<Mencion>('menciones', {
     eq: { campana_id: campana.id, evento_id: evento.id },
     neq: { estado: 'Descartada' },
-    orden: [['publicada_en', 'desc']],
+    // Las de mayor impacto primero: lo que más gente vio del evento.
+    orden: [['impacto', 'desc'], ['publicada_en', 'desc']],
     limite: 12,
   });
 
@@ -57,10 +58,12 @@ export function Conversacion({ evento, hoy }: { evento: Evento; hoy: string }) {
                   <div className="evd-item-main">
                     <span className="evd-item-title">{m.titulo ?? m.resumen ?? 'Mención sin título'}</span>
                     <span className="evd-item-meta">
-                      {[m.canal, m.fuente, cuando(m.publicada_en, hoy, zona)].filter(Boolean).join(' · ')}
+                      {[m.canal, autorDe(m), cuando(m.publicada_en, hoy, zona)].filter(Boolean).join(' · ')}
                     </span>
                   </div>
-                  {m.alcance != null ? (
+                  {m.impacto != null ? (
+                    <span className="evd-num-sm" title="Impacto">{impacto(m.impacto)}</span>
+                  ) : m.alcance != null ? (
                     <span className="evd-num-sm">{compacto(m.alcance)} alc.</span>
                   ) : null}
                 </div>

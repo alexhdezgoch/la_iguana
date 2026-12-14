@@ -2,7 +2,7 @@
 import { Link } from 'react-router-dom';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
-import { compacto, cuando, fecha, num, pct, neto } from '../../lib/formato';
+import { autorDe, compacto, cuando, fecha, num, pct, neto } from '../../lib/formato';
 import type { FiguraCampana, Mencion, MencionFigura, Narrativa, SerieDiaria, Tema, TemaFigura } from '../../lib/tipos';
 import { DIRECCION, SENTIMIENTO_DOT, SerieDia, cargoDe, estadoEventoDot, fechaCorta, type EventoFigura } from './comun';
 import { urlSegura } from '../../lib/url';
@@ -378,7 +378,7 @@ export function Publicaciones({ menciones, enlaces, figuraId, hoy, zona, base }:
             return (
               <div className="fg-row-item fg-mencion" key={m.id}>
                 <div className="fg-row-info">
-                  <span className="fg-meta">{[m.canal, m.fuente, cuando(m.publicada_en, hoy, zona)].filter(Boolean).join(' · ')}</span>
+                  <span className="fg-meta">{[m.canal, autorDe(m), cuando(m.publicada_en, hoy, zona)].filter(Boolean).join(' · ')}</span>
                   {urlSegura(m.url) ? (
                     <a className="fg-who-link" href={urlSegura(m.url)!} target="_blank" rel="noopener noreferrer">
                       {m.titulo ?? m.resumen ?? 'Publicación'}

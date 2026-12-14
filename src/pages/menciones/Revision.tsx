@@ -8,7 +8,7 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { db } from '../../lib/db';
-import { cuando } from '../../lib/formato';
+import { CUENTA_PERSONAL, autorDe, cuando, impacto, num } from '../../lib/formato';
 import type { Mencion, MencionFigura, NotaInterna, Persona, PersonaVisible, Sentimiento } from '../../lib/tipos';
 import { useAcciones } from '../../shell/Acciones';
 import { useSesion } from '../../shell/Sesion';
@@ -161,7 +161,7 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
         <div className="rev-meta">
           <span className="mi-chan">{m.canal}</span>
           <span>·</span>
-          <span className="b">{m.fuente ?? 'Cuenta pública'}</span>
+          <span className="b" title={autorDe(m) === CUENTA_PERSONAL ? 'No es una figura seguida ni una figura pública: solo se muestran sus números.' : undefined}>{autorDe(m)}</span>
           <span>·</span>
           <span>{m.publicada_en ? cuando(m.publicada_en, hoy, zona) : 'Sin fecha'}</span>
         </div>
@@ -213,6 +213,20 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
                 </SegmentedControl>
               ) : (
                 <span>{imp ? TEXTO_IMP[imp] : 'Sin asignar'}</span>
+              )}
+            </dd>
+          </div>
+
+          <div className="prop-row">
+            <dt>Impacto</dt>
+            <dd>
+              {m.impacto != null ? (
+                <span title="Vistas (o 10 % de los seguidores del autor) más 10 × interacciones: me gusta + 2 × comentarios + 3 × compartidos.">
+                  <strong>{impacto(m.impacto)}</strong>
+                  {detalleImpacto(m) ? <span className="mu"> · {detalleImpacto(m)}</span> : null}
+                </span>
+              ) : (
+                <span className="mu">Sin datos</span>
               )}
             </dd>
           </div>
@@ -274,4 +288,15 @@ export function Revision({ m, borrador, setBorrador, figuras, nombres, tema, nar
       </div>
     </aside>
   );
+}
+
+/** "60,000 vistas · 1,200 me gusta · 150 comentarios · 450 compartidos · autor con 2,000 seguidores". */
+function detalleImpacto(m: Mencion): string {
+  const partes: string[] = [];
+  if (m.vistas != null) partes.push(`${num(m.vistas)} vistas`);
+  if (m.me_gusta != null) partes.push(`${num(m.me_gusta)} me gusta`);
+  if (m.comentarios != null) partes.push(`${num(m.comentarios)} comentarios`);
+  if (m.compartidos != null) partes.push(`${num(m.compartidos)} compartidos`);
+  if (m.seguidores_autor != null) partes.push(`autor con ${num(m.seguidores_autor)} seguidores`);
+  return partes.join(' · ');
 }

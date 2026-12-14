@@ -4,7 +4,7 @@ import { REL, iniciales } from '../../lib/formato';
 import type { Figura, Persona, Relacion, RolCampana } from '../../lib/tipos';
 import {
   COLOR_FASE, MAX_TERMINOS, ORDEN_REL, PAISES, PASOS, ROLES, ROL_MIN, TIPOS_ELECCION, ZONAS,
-  claveFigura, diasFase, fasesSugeridas, fd, figurasOrdenadas, nuevaClave, rangoFase, territorio, tipoTermino,
+  HITOS, claveFigura, diasFase, fasesSugeridas, fd, figurasOrdenadas, nuevaClave, rangoFase, territorio, tipoTermino,
   type Calendario, type DatosB, type FiguraB, type MiembroB, type TerminoB,
 } from './modelo';
 
@@ -79,11 +79,11 @@ export function PasoContienda({ d, upd }: Ctx) {
   const terr = territorio(d);
   return (
     <section className="card fade" aria-label="Paso 1: contienda">
-      <div className="blk" style={{ gap: 2 }}><h2>Contienda</h2><p className="mu">Qué elección es y dónde ocurre. El territorio define qué conversación se recolecta.</p></div>
+      <div className="blk" style={{ gap: 2 }}><h2>Contienda</h2><p className="mu">Qué contienda o meta sigue la campaña y dónde ocurre. El territorio define qué conversación se recolecta.</p></div>
       <div className="fg">
         <label className="f" style={{ flexBasis: '100%' }}><span className="kl">Nombre de la campaña</span><input className="in" type="text" placeholder="Ej. Gobernación del Zulia 2027" value={c.nombre} onChange={set('nombre')} /></label>
-        <div className="f" style={{ flexBasis: '100%' }}><span className="kl">Tipo de elección</span>
-          <div className="sg" role="group" aria-label="Tipo de elección">
+        <div className="f" style={{ flexBasis: '100%' }}><span className="kl">Ámbito</span>
+          <div className="sg" role="group" aria-label="Ámbito">
             {TIPOS_ELECCION.map((t) => <button key={t} type="button" className="pill" aria-pressed={c.tipo_eleccion === t} onClick={() => upd({ campana: { ...c, tipo_eleccion: t } })}>{t}</button>)}
           </div>
         </div>
@@ -106,13 +106,17 @@ export function PasoCalendario({ d, upd, hoy, cal }: Ctx) {
   const setFase = (i: number, k: 'inicio' | 'fin', v: string) => upd({ fases: d.fases.map((f, j) => (j === i ? { ...f, [k]: v } : f)) });
   const sugerir = () => { if (d.campana.jornada) upd({ fases: fasesSugeridas(d.campana.jornada, hoy) }); };
   return (
-    <section className="card fade" aria-label="Paso 2: calendario electoral">
-      <div className="blk" style={{ gap: 2 }}><h2>Calendario</h2><p className="mu">Las fases ordenan todo lo demás: el reloj de la campaña, los periodos de análisis y los avisos de veda.</p></div>
+    <section className="card fade" aria-label="Paso 2: calendario">
+      <div className="blk" style={{ gap: 2 }}><h2>Calendario</h2><p className="mu">Opcional. Si la campaña apunta a una fecha (una elección, un lanzamiento, una votación), la cuenta regresiva y las fases se arman alrededor de ella.</p></div>
       <div className="fg" style={{ alignItems: 'flex-end' }}>
-        <label className="f" style={{ flex: '0 1 200px' }}><span className="kl">Fecha de la elección</span><input className="in" type="date" value={d.campana.jornada} onChange={(e) => upd({ campana: { ...d.campana, jornada: e.target.value } })} /></label>
-        <button type="button" className="btn bg" aria-disabled={!d.campana.jornada} title={d.campana.jornada ? undefined : 'Indica primero la fecha de la elección'} onClick={sugerir}>Cargar fases sugeridas</button>
-        <span className="mu" style={{ flex: '1 1 200px', paddingBottom: 9 }}>{d.campana.jornada ? 'Fecha tentativa: cámbiala cuando el CNE publique el cronograma.' : 'Indica la fecha de la elección para cargar las fases sugeridas.'}</span>
+        <label className="f" style={{ flex: '0 1 200px' }}><span className="kl">Fecha objetivo</span><input className="in" type="date" value={d.campana.jornada} onChange={(e) => upd({ campana: { ...d.campana, jornada: e.target.value } })} /></label>
+        <label className="f" style={{ flex: '1 1 220px' }}><span className="kl">¿Qué pasa ese día?</span>
+          <input className="in" type="text" list="nc-hitos" placeholder="Ej. Elección, Lanzamiento" value={d.campana.hito} onChange={(e) => upd({ campana: { ...d.campana, hito: e.target.value } })} />
+          <datalist id="nc-hitos">{HITOS.map((h) => <option key={h} value={h} />)}</datalist>
+        </label>
+        <button type="button" className="btn bg" aria-disabled={!d.campana.jornada} title={d.campana.jornada ? undefined : 'Indica primero la fecha objetivo'} onClick={sugerir}>Cargar fases sugeridas</button>
       </div>
+      <p className="mu">{d.campana.jornada ? 'Si la fecha cambia, actualízala: la cuenta regresiva y las fases la siguen.' : 'Sin fecha objetivo la campaña monitorea igual, solo que sin cuenta regresiva. Deja vacías las fases que no uses.'}</p>
       <div className="list">
         {d.fases.map((f, i) => {
           const n = diasFase(f);
@@ -129,7 +133,7 @@ export function PasoCalendario({ d, upd, hoy, cal }: Ctx) {
       <div className="blk" role="status" aria-label="Validación del calendario">
         {cal.checks.map((c) => <span className="ck" key={c.texto}><span className={c.ok ? 'd dok' : 'd du'} /><span className={c.ok ? '' : 'tu b'}>{c.texto}</span></span>)}
       </div>
-      <div className="well sm" style={{ color: '#454E48' }}>En veda se bloquean envíos; el monitoreo continúa. Las fases no pueden solaparse y la veda debe terminar antes de la jornada. Confirma fechas con tu asesoría legal.</div>
+      <div className="well sm" style={{ color: '#454E48' }}>Las fases no pueden solaparse, y la fase del día clave debe caer en la fecha objetivo.</div>
     </section>
   );
 }
@@ -392,7 +396,7 @@ export function PasoRevisar(ctx: Ctx) {
   const bloques: Array<{ titulo: string; paso: number; lineas: Array<{ ok: boolean; texto: string }> }> = [
     { titulo: 'Contienda', paso: 0, lineas: [ln(!bad[0], `${d.campana.nombre.trim() || 'Sin nombre'} · ${d.campana.tipo_eleccion}`), ln(!!terr, `${terr || 'Sin territorio'}, ${d.campana.pais} · ${d.campana.zona_horaria}`)] },
     { titulo: 'Calendario', paso: 1, lineas: [
-      ln(!cal.faltan, cal.faltan ? 'Faltan fechas' : `Elección: ${fd(d.campana.jornada, true)} · hoy ${cal.actual >= 0 ? 'en ' : ''}${faseHoy}`),
+      ln(true, d.campana.jornada ? `${d.campana.hito.trim() || 'Fecha objetivo'}: ${fd(d.campana.jornada, true)} · hoy ${cal.actual >= 0 ? 'en ' : ''}${faseHoy}` : 'Sin fecha objetivo'),
       ln(cal.ok, cal.ok ? [camp ? `Campaña ${rangoFase(camp)}` : '', veda ? `veda ${rangoFase(veda)}` : ''].filter(Boolean).join(' · ') : 'El calendario tiene errores por corregir'),
     ] },
     { titulo: 'Figuras', paso: 2, lineas: [

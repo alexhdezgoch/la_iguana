@@ -12,7 +12,8 @@ export interface FaseB { nombre: string; inicio: string; fin: string }
 export interface DatosB {
   paso: number;
   max?: number;
-  campana: { nombre: string; tipo_eleccion: string; pais: string; estado: string; municipio: string; zona_horaria: string; jornada: string };
+  /** jornada = fecha objetivo (cualquier hito, no solo una elección); hito = qué pasa ese día. Ambas opcionales. */
+  campana: { nombre: string; tipo_eleccion: string; pais: string; estado: string; municipio: string; zona_horaria: string; jornada: string; hito: string };
   fases: FaseB[];
   figuras: FiguraB[];
   confirmo_personas_publicas: boolean;
@@ -23,13 +24,19 @@ export interface DatosB {
 
 // ---------- catálogos de la interfaz ----------
 export const PASOS = ['Contienda', 'Calendario', 'Figuras', 'Términos y temas', 'Equipo y acceso', 'Revisar'];
-export const TIPOS_ELECCION = ['Presidencial', 'Gobernación', 'Alcaldía', 'Legislativa'];
-export const AMBITO: Record<string, string> = { Presidencial: 'Presidenciales', Gobernación: 'Regionales', Alcaldía: 'Municipales', Legislativa: 'Legislativas' };
+export const TIPOS_ELECCION = ['Presidencial', 'Gobernación', 'Alcaldía', 'Legislativa', 'Otro'];
+export const AMBITO: Record<string, string> = { Presidencial: 'Presidenciales', Gobernación: 'Regionales', Alcaldía: 'Municipales', Legislativa: 'Legislativas', Otro: 'General' };
+/** Sugerencias para "¿Qué pasa ese día?": la fecha objetivo puede ser cualquier hito. */
+export const HITOS = ['Elección', 'Consulta', 'Lanzamiento', 'Votación en la Asamblea', 'Fin de gestión', 'Anuncio'];
 export const PAISES = ['Venezuela', 'Colombia', 'Ecuador'];
 export const ZONAS: Array<[string, string]> = [['America/Caracas', 'America/Caracas (UTC−4)'], ['America/Bogota', 'America/Bogota (UTC−5)'], ['America/Guayaquil', 'America/Guayaquil (UTC−5)']];
-export const FASES = ['Precampaña', 'Campaña', 'Veda', 'Jornada electoral', 'Post-electoral'];
+/** Fases genéricas alrededor de la fecha objetivo. Las campañas viejas pueden traer Precampaña, Veda, Jornada electoral… */
+export const FASES = ['Preparación', 'Campaña', 'Día clave', 'Seguimiento'];
+/** Nombres de la fase que cae en la fecha objetivo. */
+export const FASES_OBJETIVO = ['Día clave', 'Jornada electoral', 'Jornada'];
 export const COLOR_FASE: Record<string, string> = {
-  Precampaña: '#BFCBBE', Intercampaña: '#D6DDD5', Campaña: '#285A32', Veda: '#C9A227', 'Jornada electoral': '#1B211D', 'Post-electoral': '#A8AFA9',
+  Precampaña: '#BFCBBE', Preparación: '#BFCBBE', Intercampaña: '#D6DDD5', Campaña: '#285A32', Veda: '#C9A227',
+  'Jornada electoral': '#1B211D', 'Día clave': '#1B211D', 'Post-electoral': '#A8AFA9', Seguimiento: '#A8AFA9',
 };
 export const ORDEN_REL: Relacion[] = ['Propia', 'Rival', 'Aliada', 'A observar'];
 export const ROLES: Array<[RolCampana, string]> = [['Administración', 'Administración'], ['Análisis', 'Análisis'], ['Solo lectura', 'Solo lectura'], ['Cliente', 'Cliente: sin notas internas']];
@@ -51,15 +58,15 @@ export function rangoFase(f: FaseB): string {
   if (!f.inicio || !f.fin) return 'sin fechas';
   return f.inicio === f.fin ? fd(f.inicio, true) : `${fd(f.inicio)} – ${fd(f.fin, true)}`;
 }
-/** Calendario sugerido a partir de la fecha de la elección. La precampaña arranca hoy. */
-export function fasesSugeridas(eleccion: string, hoy: string): FaseB[] {
-  const e = eleccion;
+/** Calendario sugerido a partir de la fecha objetivo. La preparación arranca hoy (o 60 días antes si la fecha está cerca). */
+export function fasesSugeridas(objetivo: string, hoy: string): FaseB[] {
+  const e = objetivo;
+  const prep = hoy < sumarDias(e, -31) ? hoy : sumarDias(e, -60);
   return [
-    { nombre: 'Precampaña', inicio: hoy, fin: sumarDias(e, -31) },
-    { nombre: 'Campaña', inicio: sumarDias(e, -30), fin: sumarDias(e, -3) },
-    { nombre: 'Veda', inicio: sumarDias(e, -2), fin: sumarDias(e, -1) },
-    { nombre: 'Jornada electoral', inicio: e, fin: e },
-    { nombre: 'Post-electoral', inicio: sumarDias(e, 1), fin: sumarDias(e, 15) },
+    { nombre: 'Preparación', inicio: prep, fin: sumarDias(e, -31) },
+    { nombre: 'Campaña', inicio: sumarDias(e, -30), fin: sumarDias(e, -1) },
+    { nombre: 'Día clave', inicio: e, fin: e },
+    { nombre: 'Seguimiento', inicio: sumarDias(e, 1), fin: sumarDias(e, 15) },
   ];
 }
 
@@ -67,7 +74,7 @@ export function fasesSugeridas(eleccion: string, hoy: string): FaseB[] {
 export function vacio(): DatosB {
   return {
     paso: 0,
-    campana: { nombre: '', tipo_eleccion: 'Alcaldía', pais: 'Venezuela', estado: '', municipio: '', zona_horaria: 'America/Caracas', jornada: '' },
+    campana: { nombre: '', tipo_eleccion: 'Alcaldía', pais: 'Venezuela', estado: '', municipio: '', zona_horaria: 'America/Caracas', jornada: '', hito: '' },
     fases: FASES.map((nombre) => ({ nombre, inicio: '', fin: '' })),
     figuras: [],
     confirmo_personas_publicas: false,
@@ -90,7 +97,7 @@ export function normalizar(raw: any, yo: string | null): DatosB {
     campana: {
       nombre: s(c.nombre), tipo_eleccion: TIPOS_ELECCION.includes(c.tipo_eleccion) ? c.tipo_eleccion : b.campana.tipo_eleccion,
       pais: s(c.pais, b.campana.pais), estado: s(c.estado), municipio: s(c.municipio),
-      zona_horaria: s(c.zona_horaria, b.campana.zona_horaria), jornada: s(c.jornada),
+      zona_horaria: s(c.zona_horaria, b.campana.zona_horaria), jornada: s(c.jornada), hito: s(c.hito),
     },
     fases: Array.isArray(raw.fases) && raw.fases.length
       ? raw.fases.map((f: FaseB) => ({ nombre: f.nombre === 'Jornada' ? 'Jornada electoral' : s(f.nombre), inicio: s(f.inicio), fin: s(f.fin) }))
@@ -139,27 +146,32 @@ export function inicialesCampana(nombre: string): string {
 
 // ---------- calendario ----------
 export interface Calendario { faltan: boolean; ok: boolean; checks: Array<{ ok: boolean; texto: string }>; actual: number }
+// La fecha objetivo y las fases son opcionales: una campaña puede monitorear sin fecha. Lo que se llena debe estar completo y en orden.
 export function revisarCalendario(d: DatosB, hoy: string): Calendario {
-  const ph = d.fases, elec = d.campana.jornada;
-  const faltan = !elec || ph.some((p) => !p.inicio || !p.fin);
-  let c1 = 'Las fases están en orden y no se solapan.', b1 = false;
-  if (faltan) { b1 = true; c1 = 'Faltan fechas: completa la elección y el inicio y fin de cada fase, o carga las fases sugeridas.'; }
+  const elec = d.campana.jornada;
+  const ph = d.fases.filter((p) => p.inicio || p.fin);
+  const incompleta = ph.find((p) => !p.inicio || !p.fin);
+  const faltan = !elec && !ph.length;
+  let c1 = ph.length ? 'Las fases están en orden y no se solapan.' : 'Sin fases: el calendario es opcional.', b1 = false;
+  if (incompleta) { b1 = true; c1 = `${incompleta.nombre}: falta ${incompleta.inicio ? 'el fin' : 'el inicio'}. Complétala, déjala vacía o carga las fases sugeridas.`; }
   else {
     for (const p of ph) if (!b1 && p.fin < p.inicio) { b1 = true; c1 = `${p.nombre}: el fin (${fd(p.fin)}) es anterior al inicio (${fd(p.inicio)}).`; }
     for (let i = 0; i < ph.length - 1 && !b1; i++) {
       if (ph[i + 1].inicio <= ph[i].fin) { b1 = true; c1 = `${ph[i].nombre} y ${ph[i + 1].nombre} se solapan: ${ph[i + 1].nombre} empieza el ${fd(ph[i + 1].inicio)} y ${ph[i].nombre} termina el ${fd(ph[i].fin)}.`; }
     }
   }
+  const que = d.campana.hito.trim() || 'la fecha objetivo';
   const veda = ph.find((p) => p.nombre === 'Veda');
-  const jornada = ph.find((p) => p.nombre.startsWith('Jornada'));
-  const b2 = faltan || (!!veda && !!jornada && veda.fin >= jornada.inicio);
-  const b3 = faltan || (!!jornada && jornada.inicio !== elec);
+  const dia = ph.find((p) => FASES_OBJETIVO.includes(p.nombre));
+  const b2 = !b1 && !!veda && !!dia && veda.fin >= dia.inicio;
+  const b3 = !b1 && !!dia && !!elec && dia.inicio !== elec;
   const checks = [
     { ok: !b1, texto: c1 },
-    { ok: !b2, texto: b2 ? 'La veda debe terminar antes de la jornada.' : veda ? `La veda termina antes de la jornada (${fd(veda.fin)}).` : 'Sin veda en el calendario.' },
-    { ok: !b3, texto: b3 ? 'La jornada debe coincidir con la fecha de la elección. Ajusta las fechas o carga las fases sugeridas.' : `La jornada coincide con la fecha de la elección (${fd(elec, true)}).` },
+    ...(veda ? [{ ok: !b2, texto: b2 ? `La veda debe terminar antes de ${que}.` : `La veda termina antes de ${que} (${fd(veda.fin)}).` }] : []),
+    { ok: !b3, texto: b3 ? `${dia!.nombre} debe caer en la fecha objetivo (${fd(elec, true)}). Ajusta las fechas o carga las fases sugeridas.` : elec ? `Fecha objetivo: ${fd(elec, true)}${d.campana.hito.trim() ? ` (${d.campana.hito.trim()})` : ''}.` : 'Sin fecha objetivo: no habrá cuenta regresiva.' },
   ];
-  const actual = faltan ? -1 : ph.findIndex((p) => p.inicio <= hoy && hoy <= p.fin);
+  const idx = b1 ? -1 : ph.findIndex((p) => p.inicio <= hoy && hoy <= p.fin);
+  const actual = idx < 0 ? -1 : d.fases.indexOf(ph[idx]);
   return { faltan, ok: !b1 && !b2 && !b3, checks, actual };
 }
 /** Fase con la que nace la campaña: la que contiene hoy; antes del calendario, la primera; después, la última. */
@@ -168,7 +180,7 @@ export function faseInicial(d: DatosB, hoy: string): string {
   const dentro = ph.find((p) => p.inicio <= hoy && hoy <= p.fin);
   if (dentro) return dentro.nombre;
   if (ph.length && hoy > ph[ph.length - 1].fin) return ph[ph.length - 1].nombre;
-  return ph[0]?.nombre ?? 'Precampaña';
+  return ph[0]?.nombre ?? 'Campaña';
 }
 export function diasFase(f: FaseB): number {
   return f.inicio && f.fin ? (diasEntre(f.inicio, f.fin) ?? -1) + 1 : 0;
@@ -194,7 +206,7 @@ export function problemas(d: DatosB, hoy: string, nombreDe: (f: FiguraB) => stri
 // ---------- crear_campana ----------
 /** `otras`: figuras del directorio del equipo, para sugerir un nombre corto que no se repita ("D. Rodríguez"). */
 export function parametro(d: DatosB, orgId: string, yo: string | null, hoy: string, otras: Array<{ nombre: string; nombre_corto?: string | null }> = []) {
-  const fases = d.fases.filter((p) => p.nombre);
+  const fases = d.fases.filter((p) => p.nombre && p.inicio && p.fin);
   const de = (n: string) => fases.find((p) => p.nombre === n);
   const camp = de('Campaña'), veda = de('Veda');
   const ambito = AMBITO[d.campana.tipo_eleccion] ?? d.campana.tipo_eleccion;
@@ -220,6 +232,7 @@ export function parametro(d: DatosB, orgId: string, yo: string | null, hoy: stri
       veda_fin: veda?.fin || null,
       jornada: d.campana.jornada || null,
       extra: {
+        hito: d.campana.hito.trim() || null,
         tipo_eleccion: d.campana.tipo_eleccion,
         estado: d.campana.estado || null,
         municipio: d.campana.municipio || null,

@@ -5,7 +5,7 @@ import { Vacio } from '../../shell/Estados';
 import { useSesion } from '../../shell/Sesion';
 import { db } from '../../lib/db';
 import { useTabla } from '../../lib/hooks';
-import { cuando, num } from '../../lib/formato';
+import { autorDe, cuando, num } from '../../lib/formato';
 import { ahoraEn } from '../alertas/comun';
 import type { Mencion, Tema } from '../../lib/tipos';
 import { CargaSeccion, plural, type Ctx } from './comun';
@@ -83,7 +83,7 @@ export default function SecMenciones({ c }: { c: Ctx }) {
                   return (
                     <div className="mrow" key={m.id}>
                       <span className="mm mu">
-                        <span className="b" style={{ color: '#454E48' }}>{m.fuente ?? 'Sin fuente'}</span>
+                        <span className="b" style={{ color: '#454E48' }}>{autorDe(m)}</span>
                         <span>{m.canal}</span>
                         <span>{cuando(m.publicada_en, hoy, campana.zona_horaria)}</span>
                         {urlSegura(m.url) ? <a className="lk" href={urlSegura(m.url)!} target="_blank" rel="noopener noreferrer">Abrir publicación</a> : null}

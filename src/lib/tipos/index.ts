@@ -31,6 +31,9 @@ export interface CampanaResumen {
   figura_propia_id: N<string>; figura_propia: N<string>;
   menciones: N<number>; participacion: N<number>; neto: N<number>; riesgo: N<number>; riesgo_nivel: N<Nivel>;
   figuras: number; alertas_abiertas: number; alertas_altas: number; menciones_por_revisar: number;
+  impacto?: N<number>;
+  /** Qué pasa en la fecha objetivo (`jornada`): "Elección", "Lanzamiento"… Sale de campanas.extra.hito. */
+  hito?: N<string>;
 }
 export interface MiembroCampana { id: string; campana_id: string; persona_id: string; rol: RolCampana }
 export interface CampanaFase { id: string; campana_id: string; nombre: string; inicio: N<string>; fin: N<string>; orden: number; extra: Json }
@@ -53,16 +56,20 @@ export interface FiguraCampana {
   periodo: N<string>; menciones: number; participacion: N<number>; favorable: N<number>; neutral: N<number>; desfavorable: N<number>;
   neto: N<number>; alcance: N<number>; seguidores: N<number>; interaccion: N<number>; notas_medios: N<number>; riesgo: N<number>;
   riesgo_nivel: N<Nivel>; detalle: Json;
+  /** Suma del impacto de sus menciones. favorable/neutral/desfavorable/neto y participacion están ponderados por impacto. */
+  impacto?: N<number>; neto_menciones?: N<number>;
 }
 export interface FiguraMetricas {
   id: string; campana_id: string; figura_id: string; periodo: string; menciones: number; participacion: N<number>; favorable: N<number>;
   neutral: N<number>; desfavorable: N<number>; neto: N<number>; alcance: N<number>; seguidores: N<number>; interaccion: N<number>;
   notas_medios: N<number>; riesgo: N<number>; riesgo_nivel: N<Nivel>; detalle: Json;
+  impacto?: N<number>; neto_menciones?: N<number>;
 }
 export interface Termino { id: string; campana_id: string; figura_id: N<string>; evento_id: N<string>; texto: string; tipo: string; activo: boolean; orden: number }
 export interface SerieDiaria {
   id: string; campana_id: string; entidad: 'campana' | 'figura' | 'tema' | 'narrativa' | 'evento'; entidad_id: string; fecha: string;
   menciones: number; favorable: N<number>; neutral: N<number>; desfavorable: N<number>; alcance: N<number>;
+  impacto?: N<number>; impacto_favorable?: N<number>; impacto_desfavorable?: N<number>;
 }
 
 export interface Tema {
@@ -88,7 +95,7 @@ export interface Evento {
   objetivos: N<string>; narrativa_id: N<string>; hashtags: string[]; ventana_horas: number; asistencia: N<number>; responsable_id: N<string>;
   nota_estado: N<string>; menciones: N<number>; menciones_antes: N<number>; menciones_durante: N<number>; menciones_despues: N<number>;
   alcance: N<number>; neto: N<number>; neto_antes: N<number>; notas_medios: N<number>; veredicto: N<string>; resultados: Json;
-  aprendizajes: N<string>; extra: Json;
+  aprendizajes: N<string>; extra: Json; impacto?: N<number>;
 }
 export interface EventoParticipante {
   id: string; campana_id: string; evento_id: string; figura_id: string; rol: string; menciones: N<number>; participacion: N<number>;
@@ -105,6 +112,9 @@ export interface Mencion {
   sentimiento: N<Sentimiento>; sentimiento_manual: N<Sentimiento>; importancia: N<'alto' | 'medio' | 'bajo'>; alcance: N<number>;
   interacciones: N<number>; requiere_revision: boolean; revisada: boolean; revisada_por: N<string>; revisada_en: N<string>;
   estado: 'Por procesar' | 'Procesada' | 'Descartada'; origen: 'Ingesta' | 'Manual'; extra: Json; creada_en: string;
+  /** Números de la publicación. seguidores_autor también para "Cuenta personal": números, nunca identidad. */
+  seguidores_autor?: N<number>; me_gusta?: N<number>; comentarios?: N<number>; compartidos?: N<number>; vistas?: N<number>;
+  impacto?: N<number>;
 }
 export interface MencionFigura {
   id: string; campana_id: string; mencion_id: string; figura_id: string; sentimiento: N<Sentimiento>; sentimiento_manual: N<Sentimiento>;
