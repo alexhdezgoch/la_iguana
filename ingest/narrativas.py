@@ -100,8 +100,11 @@ SOLAPE_MISMA_HISTORIA = 0.5  # dos grupos de bigramas que comparten la mitad de 
 SOLAPE_NARRATIVA_EXISTENTE = 0.3  # un grupo continúa una narrativa existente si el 30% de sus menciones ya son suyas
 
 
+MIN_BASE_CAMBIO = 20  # con menos de 20 menciones en el periodo anterior, un % de cambio no dice nada
+
+
 def _pct_cambio(actual: int, previo: int) -> float | None:
-    if previo <= 0:
+    if previo < MIN_BASE_CAMBIO:
         return None
     return round((actual - previo) * 100.0 / previo, 1)
 
