@@ -2,8 +2,10 @@ name: La Iguana Scheduled Ingest
 
 on:
   schedule:
-    # Run every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
-    - cron: "0 */6 * * *"
+    # Every 6 hours at :17 (00:17, 06:17, 12:17, 18:17 UTC). Not minute 0: GitHub queues every
+    # repo's top-of-the-hour schedules at once, and under that load it delays them by hours or
+    # drops them. With "0 */6" this repo got ~1.5 runs a day instead of 4 (Dec 10-14).
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       campaign:
