@@ -94,14 +94,17 @@ def _llm_name_clusters(clusters: list[dict[str, Any]]) -> dict[str, dict[str, st
     return out
 
 
-MAX_MUESTRA = 20000  # menciones leídas por corrida (las más recientes primero)
+MAX_MUESTRA = 60000  # menciones leídas por corrida (las más recientes primero); 14 días ya pasan de 20 mil
 MAX_NARRATIVAS = 8
 SOLAPE_MISMA_HISTORIA = 0.5  # dos grupos de bigramas que comparten la mitad de sus menciones son una sola historia
 SOLAPE_NARRATIVA_EXISTENTE = 0.3  # un grupo continúa una narrativa existente si el 30% de sus menciones ya son suyas
 
 
+MIN_BASE_CAMBIO = 20  # con menos de 20 menciones en el periodo anterior, un % de cambio no dice nada
+
+
 def _pct_cambio(actual: int, previo: int) -> float | None:
-    if previo <= 0:
+    if previo < MIN_BASE_CAMBIO:
         return None
     return round((actual - previo) * 100.0 / previo, 1)
 
