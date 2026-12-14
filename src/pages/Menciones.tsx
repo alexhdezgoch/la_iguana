@@ -289,6 +289,7 @@ export default function Menciones() {
               />
             </div>
 
+            <span className={porImpacto ? 'wana-primary-btn' : undefined}>
             <Button
               variant={porImpacto ? 'primary' : 'secondary'}
               size="sm"
@@ -296,6 +297,7 @@ export default function Menciones() {
               tooltip={porImpacto ? 'Ordenadas por impacto. Clic para ver las más recientes.' : 'Ordenadas por fecha. Clic para ver primero las de mayor impacto.'}
               onClick={() => fijar({ orden: porImpacto ? null : 'impacto', m: null })}
             />
+            </span>
 
             <span className={totalFiltros ? 'filtro-activo' : undefined}>
               <DropdownMenu

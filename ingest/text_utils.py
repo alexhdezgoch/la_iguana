@@ -161,7 +161,7 @@ def compute_impacto(
     if v is not None:
         exposicion: int | None = v
     elif seg is not None:
-        exposicion = round(seg * IMPACTO_ALCANCE_ORGANICO)
+        exposicion = int(seg * IMPACTO_ALCANCE_ORGANICO + 0.5)  # half-up, like SQL round()
     else:
         exposicion = _nn(alcance)
     if lk is not None or cm is not None or sh is not None:

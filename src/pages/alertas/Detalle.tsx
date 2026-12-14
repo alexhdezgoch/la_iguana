@@ -10,7 +10,7 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { avisar, db } from '../../lib/db';
 import { useTabla } from '../../lib/hooks';
-import { compacto, fecha, num, pct } from '../../lib/formato';
+import { autorDe, compacto, fecha, num, pct } from '../../lib/formato';
 import type { Alerta, AlertaActividad, Campana, EstadoAlerta, Evento, FiguraCampana, Narrativa, NotaInterna, Persona, ReglaAlerta, Tema } from '../../lib/tipos';
 import { useAcciones } from '../../shell/Acciones';
 import { Grafica } from './Grafica';
@@ -390,7 +390,7 @@ export function Detalle({ alerta: a, campana, cx, responsables, yo, puedeEditar,
                   <div className="det-ev-row" key={i}>
                     <div className="det-ev-main">
                       <span className="det-ev-meta">
-                        <b>{String(e.fuente ?? 'Fuente')}</b>
+                        <b>{e.fuente ? autorDe({ fuente: String(e.fuente) }) : 'Fuente'}</b>
                         {e.canal ? ` · ${e.canal}` : ''}
                         {e.publicada_en ? ` · ${momento(String(e.publicada_en), campana)}` : ''}
                       </span>

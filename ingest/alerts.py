@@ -253,7 +253,7 @@ def _compacto(n: int) -> str:
         return f"{n / 1_000_000:.1f} M".replace(".0 ", " ")
     if n >= 10_000:
         return f"{n / 1000:.0f} mil"
-    return f"{n:,}".replace(",", ".")
+    return f"{n:,}"
 
 
 def _format_threshold(metrica: str, operador: str, umbral: float, condicion: dict[str, Any]) -> str:
