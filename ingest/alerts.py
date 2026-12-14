@@ -204,6 +204,35 @@ def _measure_metric(
     return None, "", []
 
 
+MIN_MENCIONES_CAIDA = 20  # por semana; con menos, una caída de "puntos" es ruido
+
+
+def _es_caida_de_neto(rule: dict[str, Any], condicion: dict[str, Any], metrica: str) -> bool:
+    """Reglas tipo "Sentimiento neto baja 5 puntos en 7 días": miden el cambio, no el valor."""
+    if metrica != "neto":
+        return False
+    texto = fold(f"{rule.get('tipo') or ''} {condicion.get('texto') or ''}")
+    return "baja" in texto or "cae" in texto or "caida" in texto
+
+
+def _caida_de_neto(series: list[dict[str, Any]], dias: int = 7) -> tuple[float | None, str, list[int]]:
+    """Puntos que bajó el neto: semana anterior menos la última. None si alguna semana tiene poca base."""
+    def neto(rows: list[dict[str, Any]]) -> float | None:
+        total = sum(int(r.get("menciones") or 0) for r in rows)
+        if total < MIN_MENCIONES_CAIDA:
+            return None
+        fav = sum(int(r.get("favorable") or 0) for r in rows)
+        desf = sum(int(r.get("desfavorable") or 0) for r in rows)
+        return (fav - desf) * 100.0 / total
+
+    ultima, previa = series[-dias:], series[-2 * dias : -dias]
+    ahora, antes = neto(ultima), neto(previa)
+    if ahora is None or antes is None:
+        return None, "", []
+    caida = antes - ahora
+    return caida, f"bajó {caida:.0f} puntos (de {antes:+.0f} a {ahora:+.0f})", [int(round(antes)), int(round(ahora))]
+
+
 def _format_threshold(metrica: str, operador: str, umbral: float, condicion: dict[str, Any]) -> str:
     unidad = str(condicion.get("unidad") or "").strip()
     num_str = f"{int(umbral)}" if float(umbral).is_integer() else f"{umbral:.1f}"
@@ -303,7 +332,10 @@ def evaluate_alert_rules(
         except (TypeError, ValueError):
             continue
 
-        operador = _normalize_operator(metrica, condicion)
+        caida = _es_caida_de_neto(rule, condicion, metrica)
+        # A drop rule fires when the drop reaches the threshold (before: "neto < 5", so an ally
+        # sitting at 0 fired on every run although nothing dropped).
+        operador = ">=" if caida else _normalize_operator(metrica, condicion)
         comparator = OPERATORS[operador]
         ventana = str(condicion.get("ventana") or "Últimas 24 h")
         targets = _resolve_target_figures(rule, condicion, ctx, metricas_by_figura)
@@ -314,12 +346,15 @@ def evaluate_alert_rules(
             if not fid:
                 continue
 
-            value, valor_label, chart_series = _measure_metric(
-                metrica,
-                condicion,
-                metricas_by_figura.get(fid),
-                series_by_figura.get(fid, []),
-            )
+            if caida:
+                value, valor_label, chart_series = _caida_de_neto(series_by_figura.get(fid, []))
+            else:
+                value, valor_label, chart_series = _measure_metric(
+                    metrica,
+                    condicion,
+                    metricas_by_figura.get(fid),
+                    series_by_figura.get(fid, []),
+                )
             dedup_key = (rule_id, fid)
             open_alert = open_by_key.get(dedup_key)
 
@@ -376,6 +411,9 @@ def evaluate_alert_rules(
             tipo, texto, explicacion = _build_alert_copy(
                 rule, figura, metrica, operador, umbral, valor_label, umbral_label, ventana
             )
+            if caida:
+                umbral_label = f"baja de {umbral:g} puntos o más"
+                texto = f"El sentimiento neto de {figura.get('nombre') or fid} {valor_label} en 7 días."
             severidad = _normalize_severity(rule.get("severidad"), value, umbral)
 
             alert_row: dict[str, Any] = {
@@ -717,6 +755,16 @@ if __name__ == "__main__":
     rival.update(rival_prev)
     res4 = evaluate_alert_rules(sb_c, ctx, dry_run=False)  # type: ignore[arg-type]
     assert res4["inserted"] == 2, res4
+
+    # "Sentimiento neto baja 5 puntos en 7 días" measures the drop, not the level.
+    semana = lambda fav, desf: [{"menciones": 10, "favorable": fav, "desfavorable": desf}] * 7  # noqa: E731
+    v, label, _ = _caida_de_neto(semana(6, 2) + semana(4, 3))  # +40 -> +10
+    assert v == 30 and "de +40 a +10" in label, (v, label)
+    v, _, _ = _caida_de_neto(semana(3, 3) + semana(3, 3))  # flat at 0: no drop
+    assert v == 0
+    assert _caida_de_neto([{"menciones": 1, "favorable": 1}] * 14)[0] is None  # too thin to judge
+    assert _es_caida_de_neto({"tipo": "Sentimiento neto baja"}, {"texto": "Baja 5 puntos en 7 días"}, "neto")
+    assert not _es_caida_de_neto({"tipo": "Caída de sentimiento neto"}, {}, "riesgo")
 
     # disparos_30d counts triggers of alerts detected in the last 30 days, not a running total.
     r_neg = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-neg")
