@@ -13,7 +13,7 @@ from ingest.env import get_env
 from ingest.models import CampaignContext, MentionRecord, RunConfig
 from ingest.text_utils import (
     clean_whitespace,
-    estimate_importancia,
+    es_cuenta_publica,
     fold,
     iso_utc,
     sanitize_fuente,
@@ -23,7 +23,6 @@ APIFY_API = "https://api.apify.com/v2"
 YOUTUBE_ACTOR = "streamers~youtube-scraper"
 DEFAULT_RUN_CAP_USD = 0.80
 DEFAULT_WAIT_SECONDS = 420
-PUBLIC_SUBSCRIBER_THRESHOLD = 5000
 UNLIMITED_MAX_RESULTS = 50
 ESTIMATED_USD_PER_RESULT = 0.005
 
@@ -227,7 +226,7 @@ def normalize_youtube_items(
         interacciones = _sum_ints(likes, comments)
         alcance = views if views is not None else subs
 
-        is_public = is_official or (subs is not None and subs >= PUBLIC_SUBSCRIBER_THRESHOLD)
+        is_public = es_cuenta_publica(seguida=is_official, seguidores=subs)
         author_raw = channel_name or channel_username
         fuente = sanitize_fuente(author_raw, is_public_or_media=is_public)
 
@@ -242,7 +241,10 @@ def normalize_youtube_items(
                 publicada_en=iso_utc(dt_utc),
                 alcance=alcance,
                 interacciones=interacciones,
-                importancia=estimate_importancia(interacciones, alcance),
+                seguidores_autor=subs,
+                me_gusta=likes,
+                comentarios=comments,
+                vistas=views,
                 extra={
                     "video_id": vid or None,
                     "video_type": v.get("type"),
@@ -496,7 +498,7 @@ if __name__ == "__main__":
     assert mentions[0].fuente == "Radio Rumbos 670 AM"
     assert mentions[0].alcance == 12500
     assert mentions[0].interacciones == 705
-    assert mentions[1].fuente == "Cuenta pública"  # private citizen sanitized
+    assert mentions[1].fuente == "Cuenta personal"  # private citizen sanitized
     assert abs(live_cfg.spend.spent_usd - 0.20) < 1e-6
     assert len(live_cfg.spend.ledger) == 2
     row = mentions[0].to_db_row(mock_ctx.campana_id)

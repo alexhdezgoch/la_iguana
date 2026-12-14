@@ -2,7 +2,7 @@
 // de la campaña. Lo usan la vista previa de Reportes, "Enviar ahora" (guarda una copia) y el panel Descargar reporte.
 // Aquí no hay cifras ni nombres escritos: todo sale de las tablas. Lo que no existe queda como sección vacía.
 import { db } from '../db';
-import { compacto, diaEn, diasEntre, fecha, neto, num, pct, rango } from '../formato';
+import { autorDe, compacto, diaEn, impacto, diasEntre, fecha, neto, num, pct, rango } from '../formato';
 import {
   ALERTAS_ABIERTAS, type Alerta, type Campana, type Evento, type EventoMensaje, type EventoParticipante, type FiguraCampana,
   type Mencion, type Narrativa, type NotaInterna, type Tema,
@@ -83,7 +83,7 @@ export async function cargarDatos(campana: Campana, hoy: string, o: { eventoId?:
   const figura = figuras.find((f) => f.figura_id === figuraId) ?? null;
   const evento = o.eventoId ? eventos.find((e) => e.id === o.eventoId) ?? null : o.conEvento ? eventoPorDefecto(eventos, hoy) : null;
   const [menciones, participantes, mensajes, notas] = await Promise.all([
-    db.listar<Mencion>('menciones', { eq: figura ? { campana_id: cid, figura_id: figura.figura_id } : { campana_id: cid }, neq: { estado: 'Descartada' }, orden: [['alcance', 'desc']], limite: 5 }),
+    db.listar<Mencion>('menciones', { eq: figura ? { campana_id: cid, figura_id: figura.figura_id } : { campana_id: cid }, neq: { estado: 'Descartada' }, orden: [['impacto', 'desc'], ['alcance', 'desc']], limite: 5 }),
     evento ? db.listar<EventoParticipante>('evento_participantes', { eq: { evento_id: evento.id }, orden: 'orden' }) : Promise.resolve([]),
     evento ? db.listar<EventoMensaje>('evento_mensajes', { eq: { evento_id: evento.id }, orden: 'orden' }) : Promise.resolve([]),
     o.conNotas ? db.listar<NotaInterna>('notas_internas', { eq: { campana_id: cid }, orden: [['creada_en', 'desc']], limite: 50 }).catch(() => []) : Promise.resolve(null),
@@ -243,7 +243,7 @@ function generar(d: DatosDoc, id: string, porEvento: boolean): Omit<SeccionDoc, 
     }
     case 'menciones': {
       if (!d.menciones.length) return { vacio: 'Sin menciones registradas.' };
-      return { items: d.menciones.map((m) => ({ texto: m.titulo ?? m.resumen ?? 'Mención sin título', detalle: [m.fuente, m.canal].filter(Boolean).join(' · '), chip: m.sentimiento_manual ?? m.sentimiento ?? undefined, chip_tono: SENT_TONO[m.sentimiento_manual ?? m.sentimiento ?? ''], valor: m.alcance != null ? compacto(m.alcance) : undefined, valor2: m.alcance != null ? 'alcance' : undefined })) };
+      return { items: d.menciones.map((m) => ({ texto: m.titulo ?? m.resumen ?? 'Mención sin título', detalle: [autorDe(m), m.canal].filter(Boolean).join(' · '), chip: m.sentimiento_manual ?? m.sentimiento ?? undefined, chip_tono: SENT_TONO[m.sentimiento_manual ?? m.sentimiento ?? ''], valor: m.impacto != null ? impacto(m.impacto) : m.alcance != null ? compacto(m.alcance) : undefined, valor2: m.impacto != null ? 'impacto' : m.alcance != null ? 'alcance' : undefined })) };
     }
     case 'eventos_recientes': case 'eventos_semana': {
       const desde = id === 'eventos_semana' ? 7 : 30;

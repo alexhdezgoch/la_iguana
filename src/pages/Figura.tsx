@@ -16,7 +16,7 @@ import { Icono } from '../shell/Iconos';
 import { useAcciones } from '../shell/Acciones';
 import { useNombres, useTabla } from '../lib/hooks';
 import { db } from '../lib/db';
-import { REL, compacto, corto, iniciales, neto, num, pct } from '../lib/formato';
+import { REL, compacto, corto, impacto, iniciales, neto, num, pct } from '../lib/formato';
 import type { CampanaFigura, Evento, EventoParticipante, FiguraCampana, Mencion, MencionFigura, Narrativa, Relacion, SerieDiaria, Tema, TemaFigura } from '../lib/tipos';
 import { REL_DOT, cargoDe, narrativasDe, responsableDe, riesgoDot, type EventoFigura } from './figura/comun';
 import { Comparacion } from './figura/Comparacion';
@@ -214,14 +214,16 @@ export default function Figura() {
           {/* Flat 1px-bordered 4-segment telemetry bar */}
           <section className="fg-telemetry" aria-label="Métricas de la figura">
             <div className="fg-seg">
-              <span className="fg-seg-label">Participación</span>
+              <span className="fg-seg-label" title="Parte del impacto total de la conversación: cuenta más lo que más gente vio.">Participación</span>
               <span className={f.participacion == null ? 'fg-seg-val is-empty' : 'fg-seg-val'}>
                 {pct(f.participacion)}
               </span>
               <span className="fg-seg-sub">
-                {f.alcance != null
-                  ? `Alcance ${compacto(f.alcance)}${f.interaccion != null ? ` · ${pct(f.interaccion)} interacción` : ''}`
-                  : 'En la conversación de la campaña'}
+                {f.impacto != null
+                  ? `Por impacto · ${impacto(f.impacto)} de impacto`
+                  : f.alcance != null
+                    ? `Alcance ${compacto(f.alcance)}${f.interaccion != null ? ` · ${pct(f.interaccion)} interacción` : ''}`
+                    : 'En la conversación de la campaña'}
               </span>
             </div>
 
@@ -238,13 +240,13 @@ export default function Figura() {
             </div>
 
             <div className="fg-seg">
-              <span className="fg-seg-label">Sentimiento neto</span>
+              <span className="fg-seg-label" title="Ponderado por impacto: una publicación vista por millones pesa más que cientos que nadie vio.">Sentimiento neto</span>
               <span className={f.neto == null ? 'fg-seg-val is-empty' : f.neto >= 0 ? 'fg-seg-val tf' : 'fg-seg-val tu'}>
                 {neto(f.neto)}
               </span>
               <span className="fg-seg-sub">
                 {f.favorable != null && f.desfavorable != null
-                  ? `${f.favorable}% fav · ${f.desfavorable}% desf`
+                  ? `${f.favorable}% fav · ${f.desfavorable}% desf por impacto${f.neto_menciones != null ? ` · ${neto(f.neto_menciones)} por menciones` : ''}`
                   : 'Sin desglose todavía'}
               </span>
             </div>

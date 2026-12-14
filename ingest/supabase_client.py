@@ -137,6 +137,9 @@ class SupabaseClient:
         )
         return len(res) if isinstance(res, list) else 0
 
+    def rpc(self, fn: str, args: dict[str, Any]) -> Any:
+        return self._request("POST", f"rpc/{fn}", body=args)
+
     def update(self, table: str, filters: dict[str, str], patch: dict[str, Any]) -> list[dict[str, Any]]:
         res = self._request("PATCH", table, params=filters, body=patch, prefer="return=representation")
         return res if isinstance(res, list) else []
@@ -231,4 +234,11 @@ class SupabaseClient:
             batch = to_insert[i : i + 50]
             # The unique (campana_id, url) index (920) is the real guard; existing_urls() only trims the payload.
             inserted += self.insert_ignore_duplicates("menciones", batch, on_conflict="campana_id,url")
-        return {"received": len(records), "new": len(to_insert), "inserted": inserted}
+        # Posts seen again keep growing: refresh their counts so impact follows the post,
+        # not the moment it was first captured. The function only ever raises numbers.
+        to_refresh = [rec.metric_row(campana_id) for canon, rec in unique.items() if canon in existing]
+        refreshed = 0
+        for i in range(0, len(to_refresh), 200):
+            res = self.rpc("refrescar_metricas_menciones", {"p": to_refresh[i : i + 200]})
+            refreshed += int(res or 0) if isinstance(res, (int, float)) else 0
+        return {"received": len(records), "new": len(to_insert), "inserted": inserted, "refreshed": refreshed}

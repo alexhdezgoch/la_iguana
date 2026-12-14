@@ -13,7 +13,7 @@ from ingest.env import get_env
 from ingest.models import CampaignContext, MentionRecord, RunConfig
 from ingest.text_utils import (
     clean_whitespace,
-    estimate_importancia,
+    es_cuenta_publica,
     fold,
     iso_utc,
     sanitize_fuente,
@@ -26,7 +26,6 @@ ESTIMATED_USD_PER_RESULT = 0.005
 MAX_URLS_PER_BATCH = 20
 DEFAULT_WAIT_SECONDS = 300
 DEFAULT_POLL_INTERVAL = 5.0
-PUBLIC_FOLLOWER_THRESHOLD = 5000
 UNLIMITED_LIMIT_PER_INPUT = 50
 
 
@@ -268,7 +267,7 @@ def normalize_facebook_posts(
         interacciones = _sum_ints(likes, comments, shares)
         alcance = views if views is not None else followers
 
-        is_public = is_tracked or (followers is not None and followers >= PUBLIC_FOLLOWER_THRESHOLD)
+        is_public = es_cuenta_publica(seguida=is_tracked, seguidores=followers)
         fuente = sanitize_fuente(page_name or page_slug, is_public_or_media=is_public)
         post_type = x.get("post_type") or (
             "video" if x.get("isVideo") else ("media" if x.get("media") else "text")
@@ -285,7 +284,11 @@ def normalize_facebook_posts(
                 publicada_en=iso_utc(dt_utc),
                 alcance=alcance,
                 interacciones=interacciones,
-                importancia=estimate_importancia(interacciones, alcance),
+                seguidores_autor=followers,
+                me_gusta=likes,
+                comentarios=comments,
+                compartidos=shares,
+                vistas=views,
                 extra={
                     "post_id": pid or None,
                     "post_type": post_type,
@@ -528,7 +531,7 @@ if __name__ == "__main__":
     assert mentions[0].alcance == 22920
     assert mentions[0].interacciones == 844
     assert mentions[0].extra["post_type"] == "video"
-    assert mentions[1].fuente == "Cuenta pública"  # private citizen sanitized
+    assert mentions[1].fuente == "Cuenta personal"  # private citizen sanitized
     assert poll_count["n"] == 2
     assert abs(live_cfg.spend.spent_usd - 0.012) < 1e-6
     assert len(live_cfg.spend.ledger) == 1

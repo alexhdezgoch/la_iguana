@@ -11,7 +11,7 @@ import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useAcciones } from '../shell/Acciones';
 import { useTabla } from '../lib/hooks';
-import { REL, diasEntre, fecha, neto, num, pct, rango } from '../lib/formato';
+import { REL, SIN_FECHA_OBJETIVO, diasEntre, fecha, hitoDe, neto, num, pct, rango, textoFaltan } from '../lib/formato';
 import { ALERTAS_ABIERTAS, type Alerta, type Evento, type FiguraCampana, type Narrativa, type SerieDiaria, type Tema } from '../lib/tipos';
 import { narrativasDe } from './figura/comun';
 
@@ -86,7 +86,7 @@ export default function Resumen() {
   const borrador = proximo ? null : eventos.datos.find((e) => e.estado === 'Borrador') ?? null;
   const enDias = proximo ? diasEntre(hoy, proximo.fecha_inicio) : null;
 
-  // Fase electoral: día de campaña y cuenta regresiva, solo si la campaña tiene calendario.
+  // Fase: día de campaña y cuenta regresiva a la fecha objetivo, solo si la campaña tiene calendario.
   const dia = campana.inicio_campana ? (diasEntre(campana.inicio_campana, hoy) ?? 0) + 1 : null;
   const dias = campana.inicio_campana && campana.fin_campana ? (diasEntre(campana.inicio_campana, campana.fin_campana) ?? 0) + 1 : null;
   const faltan = campana.jornada ? diasEntre(hoy, campana.jornada) : null;
@@ -109,15 +109,15 @@ export default function Resumen() {
               {campana.periodo_inicio ? ` · ${rango(campana.periodo_inicio, campana.periodo_fin)}` : ''}
             </span>
             <span className="r-sep" aria-hidden="true">·</span>
-            <span className="r-phase" aria-label="Fase electoral">
+            <span className="r-phase" aria-label="Fase de la campaña">
               <StatusDot variant={enCampana ? 'success' : 'neutral'} label={campana.fase} />
               <strong>{campana.fase}</strong>
               {enCampana ? <span>Día {dia} de {dias}</span> : null}
               <span className="r-sep" aria-hidden="true">·</span>
               <span>
                 {faltan != null && faltan >= 0
-                  ? `Faltan ${faltan} días para la jornada (${fecha(campana.jornada, 'corto')})`
-                  : 'Sin fecha oficial de jornada'}
+                  ? textoFaltan(faltan, hitoDe(campana), campana.jornada)
+                  : SIN_FECHA_OBJETIVO}
                 {campana.veda_inicio ? ` · veda ${rango(campana.veda_inicio, campana.veda_fin).replace(' a ', ' al ')}` : ''}
               </span>
             </span>
@@ -184,14 +184,14 @@ export default function Resumen() {
 
             <div className="r-seg">
               <div className="r-seg-head">
-                <span className="r-seg-label">Sentimiento neto</span>
+                <span className="r-seg-label" title="Ponderado por impacto: una publicación vista por millones pesa más que cientos que nadie vio.">Sentimiento neto</span>
               </div>
               <div className={'r-seg-val' + (propia.neto == null ? '' : propia.neto >= 0 ? ' tf' : ' tu')}>
                 {neto(propia.neto)}
               </div>
               <div className="r-seg-sub">
                 {propia.favorable != null
-                  ? `${propia.favorable}% fav · ${propia.desfavorable}% desf`
+                  ? `${propia.favorable}% fav · ${propia.desfavorable}% desf, por impacto`
                   : 'Sin desglose todavía'}
               </div>
             </div>

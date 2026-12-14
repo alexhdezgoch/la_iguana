@@ -14,7 +14,7 @@ import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useNombres, useTabla } from '../lib/hooks';
 import { responsableDe } from './figura/comun';
-import { REL, iniciales, neto, num, pct, rango } from '../lib/formato';
+import { REL, impacto, iniciales, neto, num, pct, rango } from '../lib/formato';
 import type { FiguraCampana, Relacion } from '../lib/tipos';
 import './Figuras.css';
 
@@ -273,9 +273,9 @@ export default function Figuras() {
                     <tr>
                       <th scope="col" className="col-figura">Figura</th>
                       <th scope="col" className="col-rel">Relación</th>
-                      <th scope="col" className="col-part">Participación</th>
+                      <th scope="col" className="col-part" title="Parte del impacto total de la conversación">Participación por impacto</th>
                       <th scope="col" className="col-num r">Menciones</th>
-                      <th scope="col" className="col-neto r">Sentimiento neto</th>
+                      <th scope="col" className="col-neto r" title="Ponderado por impacto: favorable / neutral / desfavorable, en % del impacto">Sentimiento neto</th>
                       <th scope="col" className="col-riesgo">Riesgo</th>
                       <th scope="col" className="col-act"><span className="sr-only">Perfil</span></th>
                     </tr>
@@ -344,6 +344,7 @@ export default function Figuras() {
 
                               <td className="col-num r">
                                 <span className="fg-num">{num(f.menciones)}</span>
+                                {f.impacto != null ? <span className="fg-dist" title="Impacto de sus menciones"> · {impacto(f.impacto)}</span> : null}
                               </td>
 
                               <td className="col-neto r">

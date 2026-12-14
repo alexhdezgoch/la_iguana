@@ -11,7 +11,7 @@ from typing import Any
 from . import llm
 from .models import CARACAS_TZ, CampaignContext
 from .supabase_client import SupabaseClient
-from .text_utils import clean_whitespace, estimate_importancia, fold
+from .text_utils import clean_whitespace, fold, impacto_de_fila, importancia_por_impacto
 
 VALID_SENTIMIENTOS = ("Favorable", "Neutral", "Desfavorable")
 SENTIMENT_SCHEMA: dict[str, Any] = {
@@ -1030,9 +1030,10 @@ def classify_pending_mentions(
             sentimiento = classify_sentiment_lexicon(full_text)
             summary["lexicon_used"] += 1
 
-        importancia = mention.get("importancia") or estimate_importancia(
-            mention.get("interacciones"), mention.get("alcance")
-        )
+        impacto = mention.get("impacto")
+        if impacto is None:
+            impacto = impacto_de_fila(mention)
+        importancia = mention.get("importancia") or importancia_por_impacto(impacto)
         requiere_revision = bool(mention.get("requiere_revision")) or importancia == "alto"
 
         patch: dict[str, Any] = {
@@ -1042,6 +1043,7 @@ def classify_pending_mentions(
             "evento_id": evento_id,
             "sentimiento": sentimiento,
             "importancia": importancia,
+            "impacto": impacto,
             "requiere_revision": requiere_revision,
             "estado": "Procesada",
         }
@@ -1194,7 +1196,7 @@ if __name__ == "__main__":
                     "id": "m-1",
                     "campana_id": "camp-1",
                     "canal": "X",
-                    "fuente": "Cuenta pública",
+                    "fuente": "Cuenta personal",
                     "titulo": "Gran apoyo a MCM en el mitin de Caracas #CaracasConMCM",
                     "resumen": "María Corina Machado presentó su plan de recuperación económica con excelente respaldo popular y propuestas de salarios. Críticas de Delcy por corrupción.",
                     "publicada_en": "2026-11-29T15:00:00+00:00",

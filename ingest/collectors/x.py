@@ -14,7 +14,7 @@ from ingest.env import get_env
 from ingest.models import CampaignContext, MentionRecord, RunConfig, SpendGuard
 from ingest.text_utils import (
     clean_whitespace,
-    estimate_importancia,
+    es_cuenta_publica,
     fold,
     iso_utc,
     sanitize_fuente,
@@ -26,7 +26,6 @@ API_KEY_ENV = "TWITTERAPI_IO_KEY"
 VENDOR_NAME = "twitterapi.io"
 # twitterapi.io charges ~$0.15 / 1,000 tweets (~$0.003 per 20-tweet page).
 ESTIMATED_COST_PER_PAGE_USD = 0.003
-PUBLIC_FOLLOWERS_THRESHOLD = 10_000
 REQUEST_TIMEOUT_S = 30
 PAGE_SLEEP_S = 0.3
 MAX_RETRIES = 3
@@ -144,18 +143,19 @@ def _default_requester(api_key: str) -> Callable[[dict[str, str]], dict[str, Any
     return _request
 
 
+def _sum_or_none(*vals: int | None) -> int | None:
+    parts = [v for v in vals if v is not None]
+    return sum(parts) if parts else None
+
+
 def _is_public_or_tracked(author: dict[str, Any], tracked_handles: set[str]) -> bool:
     handle = clean_whitespace(author.get("userName")).lstrip("@").lower()
-    if handle and handle in tracked_handles:
-        return True
-    if bool(
-        author.get("isBlueVerified")
-        or author.get("isVerified")
-        or author.get("verified")
-    ):
-        return True
-    followers = _safe_int(author.get("followers")) or 0
-    return followers >= PUBLIC_FOLLOWERS_THRESHOLD
+    # isBlueVerified is X Premium (paid), not identity: it does not make a poster public.
+    return es_cuenta_publica(
+        seguida=bool(handle and handle in tracked_handles),
+        verificada=bool(author.get("isVerified") or author.get("verified")),
+        seguidores=_safe_int(author.get("followers")),
+    )
 
 
 def _tweet_to_record(
@@ -183,7 +183,8 @@ def _tweet_to_record(
 
     tid = str(tweet.get("id") or "").strip()
     url = clean_whitespace(tweet.get("url"))
-    if not url and tid:
+    # x.com/<handle>/status/<id> names the poster: personal accounts get the handle-free form.
+    if tid and (not url or not is_public):
         url = f"https://x.com/i/web/status/{tid}"
 
     return MentionRecord(
@@ -196,7 +197,11 @@ def _tweet_to_record(
         publicada_en=iso_utc(dt_utc),
         alcance=alcance,
         interacciones=interacciones,
-        importancia=estimate_importancia(interacciones, alcance),
+        seguidores_autor=followers,
+        me_gusta=likes,
+        comentarios=replies,
+        compartidos=_sum_or_none(retweets, quotes),
+        vistas=views,
         extra={
             "tweet_id": tid,
             "likes": likes,
@@ -512,12 +517,17 @@ def _self_test() -> None:
     assert by_id["1001"].importancia == "alto"
 
     # Private citizen handle is anonymized
-    assert by_id["1002"].fuente == "Cuenta pública"
+    assert by_id["1002"].fuente == "Cuenta personal"
     assert by_id["1002"].importancia == "bajo"
 
-    # Verified account keeps handle
-    assert by_id["1003"].fuente == "MedioVerificado"
+    assert by_id["1002"].url == "https://x.com/i/web/status/1002"  # no handle in the link either
+    assert by_id["1002"].seguidores_autor == 340 and by_id["1002"].vistas == 120  # numbers are kept
+
+    # X Premium's paid blue check does not make a small account public
+    assert by_id["1003"].fuente == "Cuenta personal"
     assert by_id["1003"].importancia == "medio"
+    assert by_id["1003"].impacto == 12000 + 10 * (250 + 2 * 20 + 3 * 80)
+    assert by_id["1001"].url == "https://x.com/MariaCorinaYA/status/1001"
 
     # Respects max_items_per_query when > 0
     small_cfg = RunConfig(

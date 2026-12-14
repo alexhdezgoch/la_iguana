@@ -13,7 +13,7 @@ import { Carga } from '../shell/Estados';
 import { Icono } from '../shell/Iconos';
 import { useFila, useTabla } from '../lib/hooks';
 import { db } from '../lib/db';
-import { compacto, corto, diasEntre, fecha, neto, num, rango } from '../lib/formato';
+import { compacto, corto, diasEntre, fecha, impacto, neto, num, rango } from '../lib/formato';
 import type { Evento as EventoFila, EventoMensaje, EventoParticipante, FiguraCampana, Narrativa } from '../lib/tipos';
 import { Conversacion } from './evento/Conversacion';
 import { Ficha } from './evento/Ficha';
@@ -241,14 +241,18 @@ export default function Evento() {
           </div>
 
           <div className="evd-seg">
-            <span className="evd-seg-label">Alcance</span>
-            <span className={evento.alcance != null ? 'evd-seg-val' : 'evd-seg-val is-muted'}>
-              {evento.alcance != null ? compacto(evento.alcance) : 'Sin datos'}
+            <span className="evd-seg-label" title={evento.impacto != null ? 'Vistas o alcance estimado más interacciones de las menciones del evento' : undefined}>
+              {evento.impacto != null ? 'Impacto' : 'Alcance'}
+            </span>
+            <span className={evento.impacto != null || evento.alcance != null ? 'evd-seg-val' : 'evd-seg-val is-muted'}>
+              {evento.impacto != null ? impacto(evento.impacto) : evento.alcance != null ? compacto(evento.alcance) : 'Sin datos'}
             </span>
             <span className="evd-seg-sub">
               {evento.asistencia != null
                 ? `${num(evento.asistencia)} asistentes registrados`
-                : 'Cuentas únicas estimadas'}
+                : evento.impacto != null
+                  ? 'Sentimiento y participación, ponderados por impacto'
+                  : 'Cuentas únicas estimadas'}
             </span>
           </div>
 

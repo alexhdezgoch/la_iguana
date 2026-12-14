@@ -8,6 +8,7 @@ from typing import Any
 
 from .models import CARACAS_TZ, CampaignContext
 from .supabase_client import SupabaseClient
+from .text_utils import impacto_de_fila
 
 MEDIA_CANALES = {"Medio digital", "Radio", "Televisión"}
 
@@ -43,7 +44,19 @@ def _is_media_mention(mention: dict[str, Any]) -> bool:
     return any(tok in fuente_tipo for tok in ("medio", "prensa", "radio", "televisi", "diario", "portal"))
 
 
-def _compute_riesgo(total: int, desf_pct: int, high_neg: int, media_neg: int) -> tuple[int, str]:
+def _impacto(m: dict[str, Any]) -> int:
+    """Stored impact, or computed from the row's metrics when the column is still empty."""
+    val = m.get("impacto")
+    if val is not None:
+        try:
+            return max(1, int(val))
+        except (TypeError, ValueError):
+            pass
+    return impacto_de_fila(m)
+
+
+def _compute_riesgo(total: float, desf_pct: int, high_neg: float, media_neg: float) -> tuple[int, str]:
+    """total, high_neg and media_neg are impact sums, so a viral attack weighs what it reached."""
     if total <= 0:
         return 0, "Bajo"
     high_neg_ratio = high_neg / total
@@ -59,7 +72,7 @@ def _compute_riesgo(total: int, desf_pct: int, high_neg: int, media_neg: int) ->
     return riesgo, nivel
 
 
-def _sentiment_percentages(fav: int, neu: int, desf: int) -> tuple[int, int, int, int]:
+def _sentiment_percentages(fav: float, neu: float, desf: float) -> tuple[int, int, int, int]:
     total = fav + neu + desf
     if total <= 0:
         return 0, 0, 0, 0
@@ -85,6 +98,102 @@ def _select_all(
     if hasattr(sb, "select_all"):
         return sb.select_all(table, filters)
     return sb.select(table, filters, limit=fallback_limit)
+
+
+def _recompute_eventos(
+    sb: Any,
+    ctx: CampaignContext,
+    mf_by_mention: dict[str, list[dict[str, Any]]],
+) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
+    """Event totals and per-participant results from every processed mention tagged to the event.
+
+    Not limited to the rollup window: an event keeps its numbers after 30 days.
+    Events with no ingested mention keep whatever they had (seeded or typed by hand).
+    """
+    rows = _select_all(
+        sb,
+        "menciones",
+        {"campana_id": f"eq.{ctx.campana_id}", "estado": "eq.Procesada", "evento_id": "not.is.null"},
+        fallback_limit=20000,
+    )
+    eventos_by_id = {e["id"]: e for e in ctx.eventos if e.get("id")}
+    acc: dict[str, dict[str, Any]] = {}
+    for m in rows:
+        eid = m.get("evento_id")
+        if not eid or eid not in eventos_by_id or m.get("estado") != "Procesada":
+            continue
+        pub = _parse_iso_datetime(m.get("publicada_en"))
+        ev = eventos_by_id[eid]
+        a = acc.setdefault(
+            eid,
+            {"n": 0, "antes": 0, "durante": 0, "despues": 0, "alcance": 0, "imp": 0,
+             "imp_fav": 0, "imp_neu": 0, "imp_desf": 0, "figs": defaultdict(lambda: {"n": 0, "imp": 0, "fav": 0, "neu": 0, "desf": 0})},
+        )
+        imp = _impacto(m)
+        sent = _effective_sentiment(m)
+        a["n"] += 1
+        a["imp"] += imp
+        a["alcance"] += int(m.get("alcance") or 0)
+        a["imp_fav" if sent == "Favorable" else "imp_desf" if sent == "Desfavorable" else "imp_neu"] += imp
+        ini = _parse_iso_datetime(ev.get("fecha_inicio"))
+        fin = _parse_iso_datetime(ev.get("fecha_fin") or ev.get("fecha_inicio"))
+        if pub is not None and ini is not None and fin is not None:
+            if pub < ini:
+                a["antes"] += 1
+            elif pub < fin + timedelta(days=1):
+                a["durante"] += 1
+            else:
+                a["despues"] += 1
+        atribs: list[tuple[str, str]] = []
+        mid = m.get("id")
+        if mid and mid in mf_by_mention:
+            seen: set[str] = set()
+            for mf in mf_by_mention[mid]:
+                if mf["figura_id"] not in seen:
+                    seen.add(mf["figura_id"])
+                    atribs.append((mf["figura_id"], _effective_sentiment(mf, fallback=sent)))
+        elif m.get("figura_id"):
+            atribs.append((m["figura_id"], sent))
+        for fid, fs in atribs:
+            fa = a["figs"][fid]
+            fa["n"] += 1
+            fa["imp"] += imp
+            fa["fav" if fs == "Favorable" else "desf" if fs == "Desfavorable" else "neu"] += imp
+
+    evento_updates: list[tuple[str, dict[str, Any]]] = []
+    for eid, a in acc.items():
+        neto = _sentiment_percentages(a["imp_fav"], a["imp_neu"], a["imp_desf"])[3]
+        patch: dict[str, Any] = {"menciones": a["n"], "alcance": a["alcance"], "impacto": a["imp"], "neto": neto}
+        if eventos_by_id[eid].get("fecha_inicio"):
+            patch.update({"menciones_antes": a["antes"], "menciones_durante": a["durante"], "menciones_despues": a["despues"]})
+        evento_updates.append((eid, patch))
+
+    participante_updates: list[tuple[str, dict[str, Any]]] = []
+    if acc:
+        participantes = _select_all(sb, "evento_participantes", {"campana_id": f"eq.{ctx.campana_id}"})
+        for p in participantes:
+            a = acc.get(p.get("evento_id") or "")
+            if not a or not p.get("id"):
+                continue
+            fa = a["figs"].get(p.get("figura_id"))
+            total_imp = sum(x["imp"] for x in a["figs"].values())
+            if not fa:
+                fa = {"n": 0, "imp": 0, "fav": 0, "neu": 0, "desf": 0}
+            fav, neu, desf, neto = _sentiment_percentages(fa["fav"], fa["neu"], fa["desf"])
+            participante_updates.append(
+                (
+                    p["id"],
+                    {
+                        "menciones": fa["n"],
+                        "participacion": round(fa["imp"] * 100 / total_imp, 1) if total_imp else 0,
+                        "favorable": fav if fa["n"] else None,
+                        "neutral": neu if fa["n"] else None,
+                        "desfavorable": desf if fa["n"] else None,
+                        "neto": neto if fa["n"] else None,
+                    },
+                )
+            )
+    return evento_updates, participante_updates
 
 
 def recompute_rollups(
@@ -131,6 +240,8 @@ def recompute_rollups(
             mf_by_mention[mid].append(mf)
 
     # Accumulators per figura_id.
+    # Counts (fav/neu/desf) stay for the "by number of mentions" read; the imp_* sums
+    # drive the headline percentages, share of voice and risk.
     fig_stats: dict[str, dict[str, int]] = defaultdict(
         lambda: {
             "menciones": 0,
@@ -139,14 +250,27 @@ def recompute_rollups(
             "desf": 0,
             "alcance": 0,
             "notas_medios": 0,
-            "high_neg": 0,
-            "media_neg": 0,
+            "imp": 0,
+            "imp_fav": 0,
+            "imp_neu": 0,
+            "imp_desf": 0,
+            "imp_high_neg": 0,
+            "imp_media_neg": 0,
         }
     )
 
     # Accumulators for series_diarias keyed by (entidad, entidad_id, fecha_str).
     daily: dict[tuple[str, str, str], dict[str, int]] = defaultdict(
-        lambda: {"menciones": 0, "favorable": 0, "neutral": 0, "desfavorable": 0, "alcance": 0}
+        lambda: {
+            "menciones": 0,
+            "favorable": 0,
+            "neutral": 0,
+            "desfavorable": 0,
+            "alcance": 0,
+            "impacto": 0,
+            "impacto_favorable": 0,
+            "impacto_desfavorable": 0,
+        }
     )
 
     # Accumulators per tema_id and per (tema_id, figura_id).
@@ -155,13 +279,16 @@ def recompute_rollups(
         lambda: {"menciones": 0, "fav": 0, "neu": 0, "desf": 0}
     )
 
-    def _add_daily(entidad: str, entidad_id: str, fecha_str: str, sent: str, alcance: int) -> None:
+    def _add_daily(entidad: str, entidad_id: str, fecha_str: str, sent: str, alcance: int, imp: int) -> None:
         bucket = daily[(entidad, entidad_id, fecha_str)]
         bucket["menciones"] += 1
+        bucket["impacto"] += imp
         if sent == "Favorable":
             bucket["favorable"] += 1
+            bucket["impacto_favorable"] += imp
         elif sent == "Desfavorable":
             bucket["desfavorable"] += 1
+            bucket["impacto_desfavorable"] += imp
         else:
             bucket["neutral"] += 1
         bucket["alcance"] += alcance
@@ -175,20 +302,21 @@ def recompute_rollups(
         alcance = int(m.get("alcance") or 0)
         is_media = _is_media_mention(m)
         is_high = m.get("importancia") == "alto"
+        imp = _impacto(m)
 
         # Campaign-level daily series.
-        _add_daily("campana", ctx.campana_id, fecha_str, sent, alcance)
+        _add_daily("campana", ctx.campana_id, fecha_str, sent, alcance, imp)
 
         # Tema-level daily series and counts.
         tema_id = m.get("tema_id")
         if tema_id:
             tema_counts[tema_id] += 1
-            _add_daily("tema", tema_id, fecha_str, sent, alcance)
+            _add_daily("tema", tema_id, fecha_str, sent, alcance, imp)
 
         # Evento-level daily series.
         evento_id = m.get("evento_id")
         if evento_id:
-            _add_daily("evento", evento_id, fecha_str, sent, alcance)
+            _add_daily("evento", evento_id, fecha_str, sent, alcance, imp)
 
         # Figure attribution: prefer mencion_figuras when present, else primary figura_id.
         mid = m.get("id")
@@ -208,28 +336,33 @@ def recompute_rollups(
             st = fig_stats[fid]
             st["menciones"] += 1
             st["alcance"] += alcance
+            st["imp"] += imp
             if is_media:
                 st["notas_medios"] += 1
             if fig_sent == "Favorable":
                 st["fav"] += 1
+                st["imp_fav"] += imp
             elif fig_sent == "Desfavorable":
                 st["desf"] += 1
+                st["imp_desf"] += imp
                 if is_high:
-                    st["high_neg"] += 1
+                    st["imp_high_neg"] += imp
                 if is_media:
-                    st["media_neg"] += 1
+                    st["imp_media_neg"] += imp
             else:
                 st["neu"] += 1
-            _add_daily("figura", fid, fecha_str, fig_sent, alcance)
+                st["imp_neu"] += imp
+            _add_daily("figura", fid, fecha_str, fig_sent, alcance, imp)
             if tema_id:
+                # Topic × figure sentiment is impact-weighted too; menciones stays a count.
                 tf_st = tema_fig_stats[(tema_id, fid)]
                 tf_st["menciones"] += 1
                 if fig_sent == "Favorable":
-                    tf_st["fav"] += 1
+                    tf_st["fav"] += imp
                 elif fig_sent == "Desfavorable":
-                    tf_st["desf"] += 1
+                    tf_st["desf"] += imp
                 else:
-                    tf_st["neu"] += 1
+                    tf_st["neu"] += imp
 
     # Ensure every campaign figure gets a metric row (even if 0 mentions).
     all_figura_ids = [f["id"] for f in ctx.figuras if f.get("id")]
@@ -237,15 +370,17 @@ def recompute_rollups(
         if fid not in all_figura_ids:
             all_figura_ids.append(fid)
 
-    total_attributed = sum(fig_stats[fid]["menciones"] for fid in all_figura_ids)
+    # Share of voice is share of impact: a figure in one viral post outranks one in 500 unseen ones.
+    total_impacto = sum(fig_stats[fid]["imp"] for fid in all_figura_ids)
 
     figura_metricas_rows: list[dict[str, Any]] = []
     for fid in all_figura_ids:
         st = fig_stats[fid]
         n = st["menciones"]
-        participacion = round((n / total_attributed) * 100.0, 1) if total_attributed > 0 else 0.0
-        fav_pct, neu_pct, desf_pct, neto = _sentiment_percentages(st["fav"], st["neu"], st["desf"])
-        riesgo, riesgo_nivel = _compute_riesgo(n, desf_pct, st["high_neg"], st["media_neg"])
+        participacion = round((st["imp"] / total_impacto) * 100.0, 1) if total_impacto > 0 else 0.0
+        fav_pct, neu_pct, desf_pct, neto = _sentiment_percentages(st["imp_fav"], st["imp_neu"], st["imp_desf"])
+        neto_menciones = _sentiment_percentages(st["fav"], st["neu"], st["desf"])[3]
+        riesgo, riesgo_nivel = _compute_riesgo(st["imp"], desf_pct, st["imp_high_neg"], st["imp_media_neg"])
         figura_metricas_rows.append(
             {
                 "campana_id": ctx.campana_id,
@@ -257,6 +392,8 @@ def recompute_rollups(
                 "neutral": neu_pct,
                 "desfavorable": desf_pct,
                 "neto": neto,
+                "neto_menciones": neto_menciones if n else None,
+                "impacto": st["imp"],
                 "alcance": st["alcance"],
                 "notas_medios": st["notas_medios"],
                 "riesgo": riesgo,
@@ -277,6 +414,9 @@ def recompute_rollups(
                 "neutral": vals["neutral"],
                 "desfavorable": vals["desfavorable"],
                 "alcance": vals["alcance"],
+                "impacto": vals["impacto"],
+                "impacto_favorable": vals["impacto_favorable"],
+                "impacto_desfavorable": vals["impacto_desfavorable"],
             }
         )
 
@@ -340,6 +480,8 @@ def recompute_rollups(
                 }
             )
 
+    evento_updates, participante_updates = _recompute_eventos(sb, ctx, mf_by_mention)
+
     temas_updated = 0
     if not dry_run:
         if figura_metricas_rows:
@@ -371,6 +513,11 @@ def recompute_rollups(
                     returning=False,
                 )
         if hasattr(sb, "update"):
+            for eid, patch in evento_updates:
+                sb.update("eventos", {"id": f"eq.{eid}"}, patch)
+            for pid, patch in participante_updates:
+                sb.update("evento_participantes", {"id": f"eq.{pid}"}, patch)
+        if hasattr(sb, "update"):
             ini_ccs = hoy_ccs - timedelta(days=max(0, period_days - 1))
             sb.update(
                 "campanas",
@@ -390,6 +537,8 @@ def recompute_rollups(
         "series_diarias_count": len(series_rows),
         "temas_count": len(tema_updates),
         "tema_figuras_count": len(tema_figuras_rows),
+        "eventos_count": len(evento_updates),
+        "evento_participantes_count": len(participante_updates),
         "dry_run": dry_run,
     }
 
@@ -478,7 +627,7 @@ if __name__ == "__main__":
             {"id": "tema-econ", "nombre": "Economía"},
             {"id": "tema-salud", "nombre": "Salud"},
         ],
-        eventos=[{"id": "ev-mitin", "nombre": "Mitin Caracas"}],
+        eventos=[{"id": "ev-mitin", "nombre": "Mitin Caracas", "fecha_inicio": "2026-11-29", "fecha_fin": "2026-11-29"}],
     )
 
     mock_sb = _MockSupabase(
@@ -586,6 +735,11 @@ if __name__ == "__main__":
             ],
             "figura_metricas": [],
             "series_diarias": [],
+            "eventos": [{"id": "ev-mitin", "campana_id": "camp-1", "menciones": 999}],
+            "evento_participantes": [
+                {"id": "ep-mcm", "campana_id": "camp-1", "evento_id": "ev-mitin", "figura_id": "fig-mcm"},
+                {"id": "ep-dr", "campana_id": "camp-1", "evento_id": "ev-mitin", "figura_id": "fig-dr"},
+            ],
         }
     )
 
@@ -596,11 +750,14 @@ if __name__ == "__main__":
     assert result["tema_figuras_upserted"] == 6
 
     fm = {r["figura_id"]: r for r in mock_sb.tables["figura_metricas"]}
+    # Impact-weighted: m-1 (impact 50,000, favorable) outweighs m-3 (3,000, neutral).
     assert fm["fig-mcm"]["menciones"] == 2
-    assert fm["fig-mcm"]["favorable"] == 50
-    assert fm["fig-mcm"]["neutral"] == 50
+    assert fm["fig-mcm"]["impacto"] == 53000
+    assert fm["fig-mcm"]["favorable"] == 94
+    assert fm["fig-mcm"]["neutral"] == 6
     assert fm["fig-mcm"]["desfavorable"] == 0
-    assert fm["fig-mcm"]["neto"] == 50
+    assert fm["fig-mcm"]["neto"] == 94
+    assert fm["fig-mcm"]["neto_menciones"] == 50  # by count, 1 favorable + 1 neutral
     assert fm["fig-mcm"]["alcance"] == 53000
     assert fm["fig-mcm"]["notas_medios"] == 1
     assert fm["fig-mcm"]["riesgo"] == 0 and fm["fig-mcm"]["riesgo_nivel"] == "Bajo"
@@ -622,6 +779,15 @@ if __name__ == "__main__":
     assert temas_by_id["tema-salud"]["porcentaje"] == 0, temas_by_id["tema-salud"]
     assert temas_by_id["tema-salud"]["cambio"] is None, temas_by_id["tema-salud"]
 
+    # Share of voice by impact: fig-dr is in m-1 and m-2 (50,000 + 20,000) vs fig-mcm's 53,000.
+    assert fm["fig-dr"]["participacion"] == round(70000 * 100 / 123000, 1)
+
+    camp_day = next(
+        r for r in mock_sb.tables["series_diarias"]
+        if r["entidad"] == "campana" and r["fecha"] == "2026-11-29"
+    )
+    assert camp_day["impacto"] == 70000 and camp_day["impacto_desfavorable"] == 20000
+
     tf_by_key = {(r["tema_id"], r["figura_id"]): r for r in mock_sb.tables["tema_figuras"]}
     assert tf_by_key[("tema-econ", "fig-mcm")]["menciones"] == 1
     assert tf_by_key[("tema-econ", "fig-mcm")]["porcentaje"] == 33.3
@@ -634,6 +800,14 @@ if __name__ == "__main__":
     assert tf_by_key[("tema-salud", "fig-mcm")]["menciones"] == 0
     assert tf_by_key[("tema-salud", "fig-mcm")]["porcentaje"] == 0
     assert tf_by_key[("tema-salud", "fig-mcm")]["favorable"] == 0
+
+    ev = mock_sb.tables["eventos"][0]
+    # m-1 (29th, during) + m-3 (28th, before).
+    assert ev["menciones"] == 2 and ev["menciones_antes"] == 1 and ev["menciones_durante"] == 1, ev
+    assert ev["impacto"] == 53000 and ev["neto"] == 94, ev
+    ep = {r["id"]: r for r in mock_sb.tables["evento_participantes"]}
+    assert ep["ep-mcm"]["menciones"] == 2 and ep["ep-dr"]["menciones"] == 1, ep
+    assert ep["ep-dr"]["desfavorable"] == 100
 
     entidades = {r["entidad"] for r in mock_sb.tables["series_diarias"]}
     assert entidades == {"campana", "figura", "tema", "evento"}

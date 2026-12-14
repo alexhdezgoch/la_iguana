@@ -13,7 +13,7 @@ from ingest.env import get_env
 from ingest.models import CampaignContext, MentionRecord, RunConfig, SpendGuard
 from ingest.text_utils import (
     clean_whitespace,
-    estimate_importancia,
+    es_cuenta_publica,
     fold,
     iso_utc,
     sanitize_fuente,
@@ -164,11 +164,15 @@ def _aweme_to_record(
 
     author_obj = aweme.get("author") if isinstance(aweme.get("author"), dict) else {}
     raw_author = (author_obj.get("unique_id") or fallback_author or "").strip().lstrip("@")
-    is_public = bool(
-        author_obj.get("verification_type")
-        or author_obj.get("custom_verify")
-        or author_obj.get("enterprise_verify_reason")
-        or (raw_author and raw_author.lower() in tracked_handles)
+    followers = _int_or_none(author_obj.get("follower_count"))
+    is_public = es_cuenta_publica(
+        seguida=bool(raw_author and raw_author.lower() in tracked_handles),
+        verificada=bool(
+            author_obj.get("verification_type")
+            or author_obj.get("custom_verify")
+            or author_obj.get("enterprise_verify_reason")
+        ),
+        seguidores=followers,
     )
     fuente = sanitize_fuente(raw_author, is_public_or_media=is_public)
 
@@ -177,7 +181,6 @@ def _aweme_to_record(
     comments = _int_or_none(stats.get("comment_count"))
     shares = _int_or_none(stats.get("share_count"))
     views = _int_or_none(stats.get("play_count"))
-    followers = _int_or_none(author_obj.get("follower_count"))
 
     interacciones: int | None
     if likes is not None or comments is not None or shares is not None:
@@ -186,10 +189,11 @@ def _aweme_to_record(
         interacciones = None
     alcance = views if views is not None else followers
 
+    # A personal account's handle stays out of the stored URL too.
     url = (
         f"https://www.tiktok.com/@{raw_author}/video/{aweme_id}"
-        if raw_author
-        else f"https://www.tiktok.com/video/{aweme_id}"
+        if raw_author and is_public
+        else f"https://www.tiktok.com/@/video/{aweme_id}"
     )
     titulo = text[:160] if text else f"Video de {fuente} en TikTok"
 
@@ -203,7 +207,11 @@ def _aweme_to_record(
         publicada_en=iso_utc(pub_dt),
         alcance=alcance,
         interacciones=interacciones,
-        importancia=estimate_importancia(interacciones, alcance),
+        seguidores_autor=followers,
+        me_gusta=likes,
+        comentarios=comments,
+        compartidos=shares,
+        vistas=views,
         extra={
             "aweme_id": aweme_id,
             "likes": likes,
@@ -533,10 +541,12 @@ if __name__ == "__main__":
     assert pub_rec.extra["found_via"] == ["account", "keyword"]
 
     priv_rec = by_id["7400000000000000003"]
-    assert priv_rec.fuente == "Cuenta pública"
+    assert priv_rec.fuente == "Cuenta personal"
     assert priv_rec.interacciones == 30
     assert priv_rec.alcance == 400
     assert priv_rec.importancia == "bajo"
+    assert priv_rec.url == "https://www.tiktok.com/@/video/7400000000000000003"
+    assert pub_rec.url.startswith("https://www.tiktok.com/@figura_tt/video/")
 
     assert len(live_cfg.spend.ledger) == 2
     assert live_cfg.spend.spent_usd > 0

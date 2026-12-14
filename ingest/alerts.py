@@ -40,8 +40,10 @@ def _parse_iso(ts: str | None) -> datetime | None:
 
 def _normalize_metric(rule: dict[str, Any], condicion: dict[str, Any]) -> str | None:
     raw = fold(str(condicion.get("metrica") or "")).strip()
-    if raw in {"riesgo", "desfavorable", "neto", "menciones"}:
+    if raw in {"riesgo", "desfavorable", "neto", "menciones", "impacto"}:
         return raw
+    if "impacto" in raw or "alcance" in raw:
+        return "impacto"
     if "riesgo" in raw:
         return "riesgo"
     if "desfavorable" in raw or "negativ" in raw:
@@ -59,6 +61,8 @@ def _normalize_metric(rule: dict[str, Any], condicion: dict[str, Any]) -> str | 
         return "desfavorable"
     if "sentimiento" in tipo or "neto" in tipo:
         return "neto"
+    if "impacto" in tipo:
+        return "impacto"
     if "volumen" in tipo or "mencion" in tipo:
         return "menciones"
     return None
@@ -163,14 +167,15 @@ def _measure_metric(
         return fval, f"{int(round(fval))} ({nivel})", [int(round(fval))]
 
     if metrica == "desfavorable":
+        # Share of impact that is unfavorable (figura_metricas is impact-weighted).
         val = metrica_row.get("desfavorable") if metrica_row else None
-        if val is None and series:
-            val = series[-1].get("desfavorable")
+        hist = [p for p in (_pct_desf_ponderado(r) for r in series[-14:]) if p is not None]
+        if val is None and hist:
+            val = hist[-1]
         if val is None:
             return None, "", []
         fval = float(val)
-        hist = [int(r["desfavorable"]) for r in series[-14:] if r.get("desfavorable") is not None]
-        return fval, f"{int(round(fval))}%", hist or [int(round(fval))]
+        return fval, f"{int(round(fval))}% del impacto", hist or [int(round(fval))]
 
     if metrica == "neto":
         val = metrica_row.get("neto") if metrica_row else None
@@ -179,6 +184,26 @@ def _measure_metric(
         fval = float(val)
         sign = "+" if fval > 0 else ""
         return fval, f"{sign}{int(round(fval))}", [int(round(fval))]
+
+    if metrica == "impacto":
+        vals = [int(r.get("impacto") or 0) for r in series[-14:]]
+        if not vals:
+            if metrica_row and metrica_row.get("impacto") is not None:
+                vals = [int(metrica_row["impacto"])]
+            else:
+                return None, "", []
+        latest = vals[-1]
+        unidad = str(condicion.get("unidad") or "").strip()
+        if "veces" in fold(unidad) and len(vals) >= 2:
+            veces = _veces_lo_habitual(vals)
+            return veces, f"impacto {_compacto(latest)} ({veces:.1f} veces lo habitual)", vals
+        if unidad == "%" and len(vals) >= 2:
+            prior = vals[:-1]
+            baseline = sum(prior) / len(prior)
+            pct = (100.0 if latest > 0 else 0.0) if baseline <= 0 else ((latest - baseline) / baseline) * 100.0
+            sign = "+" if pct > 0 else ""
+            return pct, f"impacto {_compacto(latest)} ({sign}{pct:.0f}%)", vals
+        return float(latest), f"impacto {_compacto(latest)}", vals
 
     if metrica == "menciones":
         counts = [int(r.get("menciones") or 0) for r in series[-14:]]
@@ -190,6 +215,9 @@ def _measure_metric(
                 return None, "", []
         latest = counts[-1]
         unidad = str(condicion.get("unidad") or "").strip()
+        if "veces" in fold(unidad) and len(counts) >= 2:
+            veces = _veces_lo_habitual(counts)
+            return veces, f"{latest:,} menciones ({veces:.1f} veces lo habitual)", counts
         if unidad == "%" and len(counts) >= 2:
             prior = counts[:-1]
             baseline = sum(prior) / len(prior)
@@ -204,6 +232,30 @@ def _measure_metric(
     return None, "", []
 
 
+def _veces_lo_habitual(vals: list[int]) -> float:
+    """Latest value over the average of the previous ones ("2.0" = twice the usual)."""
+    prior = vals[:-1]
+    baseline = sum(prior) / len(prior)
+    if baseline <= 0:
+        return float(vals[-1] > 0) * 99.0
+    return vals[-1] / baseline
+
+
+def _pct_desf_ponderado(row: dict[str, Any]) -> int | None:
+    imp = row.get("impacto")
+    if not imp:
+        return None
+    return int(round(int(row.get("impacto_desfavorable") or 0) * 100 / int(imp)))
+
+
+def _compacto(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f} M".replace(".0 ", " ")
+    if n >= 10_000:
+        return f"{n / 1000:.0f} mil"
+    return f"{n:,}"
+
+
 def _format_threshold(metrica: str, operador: str, umbral: float, condicion: dict[str, Any]) -> str:
     unidad = str(condicion.get("unidad") or "").strip()
     num_str = f"{int(umbral)}" if float(umbral).is_integer() else f"{umbral:.1f}"
@@ -213,6 +265,10 @@ def _format_threshold(metrica: str, operador: str, umbral: float, condicion: dic
         return f"{operador} {num_str} (índice)"
     if metrica == "neto":
         return f"{operador} {num_str} pts"
+    if "veces" in fold(unidad):
+        return f"{operador} {num_str} veces lo habitual"
+    if metrica == "impacto":
+        return f"{operador} {num_str} de impacto"
     return f"{operador} {num_str} menciones"
 
 
@@ -236,7 +292,10 @@ def _build_alert_copy(
         texto = f"El sentimiento desfavorable de {fig_name} llegó a {valor_label}."
     elif metrica == "neto":
         tipo = "Sentimiento"
-        texto = f"El sentimiento neto de {fig_name} se ubicó en {valor_label}."
+        texto = f"El sentimiento neto de {fig_name}, ponderado por impacto, se ubicó en {valor_label}."
+    elif metrica == "impacto":
+        tipo = "Volumen"
+        texto = f"Pico de impacto para {fig_name}: {valor_label}."
     else:
         tipo = "Volumen"
         texto = f"Pico de menciones para {fig_name}: {valor_label}."
@@ -772,5 +831,20 @@ if __name__ == "__main__":
     assert r_neg["ultimo_disparo"] is not None
     r_riesgo = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-riesgo")
     assert r_riesgo["disparos_30d"] == 3  # existing-1 now at 3; the 40-day-old closed alert is out
+
+    # Impact spike: today's impact vs the average of the prior days.
+    serie_imp = [{"impacto": 10_000}, {"impacto": 10_000}, {"impacto": 2_000_000, "impacto_desfavorable": 1_500_000}]
+    v, label, hist = _measure_metric("impacto", {"unidad": "%"}, None, serie_imp)
+    assert v is not None and round(v) == 19900 and hist[-1] == 2_000_000, (v, label)
+    assert label.startswith("impacto 2 M")
+    assert _normalize_metric({}, {"metrica": "Impacto"}) == "impacto"
+    assert _normalize_metric({"tipo": "Pico de impacto"}, {"unidad": "veces lo habitual"}) == "impacto"
+    v, label, _ = _measure_metric("impacto", {"unidad": "veces lo habitual"}, None, serie_imp)
+    assert v == 200.0 and "200.0 veces" in label, (v, label)
+    v, _, _ = _measure_metric("menciones", {"unidad": "veces lo habitual"}, None, [{"menciones": 10}, {"menciones": 30}])
+    assert v == 3.0
+    # Unfavorable history is the share of each day's impact, not a raw count.
+    v, label, hist = _measure_metric("desfavorable", {}, {"desfavorable": 70}, serie_imp)
+    assert v == 70.0 and hist == [0, 0, 75] and label == "70% del impacto", (v, label, hist)
 
     print("alerts.py self-test OK:", {k: v for k, v in res.items() if k != "alerts"})

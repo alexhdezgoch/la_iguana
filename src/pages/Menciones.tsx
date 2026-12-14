@@ -16,7 +16,7 @@ import { useAcciones } from '../shell/Acciones';
 import { alCambiar, db } from '../lib/db';
 import { supabase } from '../lib/supabase';
 import { useConsulta, useCuenta, useNombres, useTabla } from '../lib/hooks';
-import { cuando, num, pct } from '../lib/formato';
+import { autorDe, cuando, impacto, num, pct } from '../lib/formato';
 import type { Evento, FiguraCampana, Mencion, MencionFigura, Narrativa, NotaInterna, Persona, Sentimiento, Tema } from '../lib/tipos';
 import { SENTIMIENTOS, SIN, VISTAS, enVista, estadoDe, lista, momento, sentimientoDe, type Vista } from './menciones/comun';
 import { type Opcion } from './menciones/Filtro';
@@ -210,7 +210,10 @@ export default function Menciones() {
   const filtradas = baseMenciones.filter((m) =>
     FILTROS.every((k) => !elegidos[k].length || valoresDe(m, k, figsDe).some((v) => elegidos[k].includes(v))),
   );
-  const items = filtradas.filter((m) => enVista(m, vista));
+  // ?orden=impacto: lo que más gente vio primero. Por defecto, lo más reciente.
+  const porImpacto = params.get('orden') === 'impacto';
+  const enLaVista = filtradas.filter((m) => enVista(m, vista));
+  const items = porImpacto ? [...enLaVista].sort((a, b) => (b.impacto ?? 0) - (a.impacto ?? 0)) : enLaVista;
   const enEstaVista = baseMenciones.filter((m) => enVista(m, vista));
   const cuentaVista = (v: Vista) => filtradas.filter((m) => enVista(m, v)).length;
   const totalHistorial = Math.max(totalCampana.datos, todas.length);
@@ -262,7 +265,7 @@ export default function Menciones() {
           <div className="m-bar-left">
             <h1 className="m-h1">Menciones</h1>
             {propia ? (
-              <span className="m-pulse" title={`Menciones de ${propia.nombre}`}>
+              <span className="m-pulse" title={`Menciones de ${propia.nombre}. Sentimiento ponderado por impacto: cuenta más lo que más gente vio.`}>
                 <b>{num(propia.menciones)}</b>
                 <span className="m-dot-sep">·</span>
                 <span className="tf">{pct(propia.favorable, 0)} fav</span>
@@ -285,6 +288,16 @@ export default function Menciones() {
                 placeholder="Buscar…"
               />
             </div>
+
+            <span className={porImpacto ? 'wana-primary-btn' : undefined}>
+            <Button
+              variant={porImpacto ? 'primary' : 'secondary'}
+              size="sm"
+              label={porImpacto ? 'Mayor impacto' : 'Más recientes'}
+              tooltip={porImpacto ? 'Ordenadas por impacto. Clic para ver las más recientes.' : 'Ordenadas por fecha. Clic para ver primero las de mayor impacto.'}
+              onClick={() => fijar({ orden: porImpacto ? null : 'impacto', m: null })}
+            />
+            </span>
 
             <span className={totalFiltros ? 'filtro-activo' : undefined}>
               <DropdownMenu
@@ -401,8 +414,9 @@ export default function Menciones() {
                   >
                     <div className="mi-l1">
                       <StatusDot variant={s ? SENT_DOT[s] : 'neutral'} label={s ?? 'Sin clasificar'} />
-                      <span className="mi-src">{m.fuente ?? 'Cuenta pública'}</span>
+                      <span className="mi-src">{autorDe(m)}</span>
                       <span className="mi-chan">{m.canal}</span>
+                      {m.impacto != null ? <span className="mi-imp" title="Impacto: vistas o alcance estimado más interacciones">{impacto(m.impacto)}</span> : null}
                       <span className="mi-time">{m.publicada_en ? cuando(m.publicada_en, hoy, zona) : 'Sin fecha'}</span>
                     </div>
                     <div className="mi-l2">

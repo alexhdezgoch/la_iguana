@@ -1,5 +1,5 @@
 // Derivados de Panorama: todo se calcula al leer, a partir de las filas de la base. Nada se guarda.
-import { diasEntre } from '../../lib/formato';
+import { SIN_FECHA_OBJETIVO, diasEntre, hitoDe, textoFaltan } from '../../lib/formato';
 import type { Alerta, Campana, CampanaResumen, FiguraCampana, Nivel, Relacion } from '../../lib/tipos';
 
 /** La campaña con su resumen (cifras de la figura propia y pendientes). */
@@ -24,10 +24,10 @@ export function contienda(x: CampanaPanorama): string {
   return partes.filter(Boolean).join(' · ');
 }
 
-/** Avance de la fase (0–100) y texto del reloj electoral. */
+/** Avance de la fase (0–100) y texto de la cuenta regresiva a la fecha objetivo. */
 export function reloj(c: Campana, hoy: string): { avance: number | null; texto: string } {
   const faltan = c.jornada ? diasEntre(hoy, c.jornada) : null;
-  const jornada = faltan != null && faltan >= 0 ? `faltan ${faltan} ${faltan === 1 ? 'día' : 'días'} para la jornada electoral` : null;
+  const jornada = faltan != null && faltan >= 0 ? textoFaltan(faltan, hitoDe(c), null).replace(/^./, (l) => l.toLowerCase()) : null;
   if (c.fase === 'Campaña' && c.inicio_campana && c.fin_campana) {
     const dia = (diasEntre(c.inicio_campana, hoy) ?? 0) + 1;
     const dias = (diasEntre(c.inicio_campana, c.fin_campana) ?? 0) + 1;
@@ -36,7 +36,7 @@ export function reloj(c: Campana, hoy: string): { avance: number | null; texto: 
     }
   }
   const avance = typeof c.extra?.avance_fase === 'number' ? Math.min(100, Math.max(0, c.extra.avance_fase)) : null;
-  return { avance, texto: jornada ? jornada.replace(/^./, (l) => l.toUpperCase()) : 'Sin fecha oficial de jornada electoral' };
+  return { avance, texto: jornada ? jornada.replace(/^./, (l) => l.toUpperCase()) : SIN_FECHA_OBJETIVO };
 }
 
 const RANGO_REL: Record<Relacion, number> = { Propia: 0, Aliada: 1, Rival: 2, 'A observar': 3 };

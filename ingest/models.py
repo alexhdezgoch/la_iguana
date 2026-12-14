@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 import threading
 from typing import Any
 
+from .text_utils import CUENTA_PERSONAL, compute_impacto, importancia_por_impacto
+
 CARACAS_TZ = timezone(timedelta(hours=-4))
 
 VALID_CANALES = {
@@ -38,15 +40,56 @@ class MentionRecord:
     narrativa_id: str | None = None
     evento_id: str | None = None
     sentimiento: str | None = None  # Favorable | Neutral | Desfavorable
-    importancia: str | None = None  # alto | medio | bajo
+    importancia: str | None = None  # alto | medio | bajo; None = derived from impacto
+    # Post metrics, wherever the platform gives them. seguidores_autor is kept even
+    # when the poster stays anonymous ("Cuenta personal"): numbers, never identity.
+    seguidores_autor: int | None = None
+    me_gusta: int | None = None
+    comentarios: int | None = None
+    compartidos: int | None = None
+    vistas: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.importancia is None:
+            self.importancia = importancia_por_impacto(self.impacto)
+
+    @property
+    def impacto(self) -> int:
+        return compute_impacto(
+            canal=self.canal,
+            vistas=self.vistas,
+            seguidores=self.seguidores_autor,
+            me_gusta=self.me_gusta,
+            comentarios=self.comentarios,
+            compartidos=self.compartidos,
+            alcance=self.alcance,
+            interacciones=self.interacciones,
+        )
+
+    def metric_row(self, campana_id: str) -> dict[str, Any]:
+        """Metric columns only: used to refresh posts that were already stored."""
+        return {
+            "campana_id": campana_id,
+            "url": self.url,
+            "seguidores_autor": self.seguidores_autor,
+            "me_gusta": self.me_gusta,
+            "comentarios": self.comentarios,
+            "compartidos": self.compartidos,
+            "vistas": self.vistas,
+            "alcance": self.alcance,
+            "interacciones": self.interacciones,
+            "impacto": self.impacto,
+        }
 
     def to_db_row(self, campana_id: str) -> dict[str, Any]:
         canal = self.canal if self.canal in VALID_CANALES else "Medio digital"
+        impacto = self.impacto
+        importancia = self.importancia or importancia_por_impacto(impacto)  # set in __post_init__
         return {
             "campana_id": campana_id,
             "canal": canal,
-            "fuente": self.fuente or "Cuenta pública",
+            "fuente": self.fuente or CUENTA_PERSONAL,
             "fuente_tipo": self.fuente_tipo or "Red social",
             "titulo": (self.titulo or "")[:240] or None,
             "resumen": (self.resumen or "")[:1200] or None,
@@ -57,10 +100,16 @@ class MentionRecord:
             "narrativa_id": self.narrativa_id,
             "evento_id": self.evento_id,
             "sentimiento": self.sentimiento,
-            "importancia": self.importancia,
+            "importancia": importancia,
             "alcance": self.alcance,
             "interacciones": self.interacciones,
-            "requiere_revision": self.importancia == "alto",
+            "seguidores_autor": self.seguidores_autor,
+            "me_gusta": self.me_gusta,
+            "comentarios": self.comentarios,
+            "compartidos": self.compartidos,
+            "vistas": self.vistas,
+            "impacto": impacto,
+            "requiere_revision": importancia == "alto",
             "estado": "Por procesar" if self.sentimiento is None else "Procesada",
             "origen": "Ingesta",
             "extra": self.extra,

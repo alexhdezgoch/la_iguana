@@ -8,11 +8,14 @@ export function VistaPrevia({ d, hoy, cal, bad, directorio, otras }: Ctx & { otr
   const fase = cal.actual >= 0 ? d.fases[cal.actual].nombre : null;
   const clsFase = fase === 'Campaña' ? 'chip live' : fase === 'Veda' ? 'chip warn' : 'chip ring';
   const faltanDias = d.campana.jornada ? diasEntre(hoy, d.campana.jornada) : null;
+  const que = d.campana.hito.trim() || 'la fecha objetivo';
   const reloj = cal.faltan
-    ? 'Completa las fechas para ver el reloj electoral.'
-    : cal.actual < 0
-      ? `Hoy, ${fd(hoy, true)}, queda fuera del calendario.`
-      : `Hoy, ${fd(hoy, true)} · faltan ${faltanDias} ${faltanDias === 1 ? 'día' : 'días'} para la jornada.`;
+    ? 'Sin fecha objetivo: la campaña monitorea sin cuenta regresiva.'
+    : faltanDias != null && faltanDias >= 0
+      ? `Hoy, ${fd(hoy, true)} · faltan ${faltanDias} ${faltanDias === 1 ? 'día' : 'días'} para ${que}.`
+      : cal.actual < 0
+        ? `Hoy, ${fd(hoy, true)}, queda fuera del calendario.`
+        : `Hoy, ${fd(hoy, true)}.`;
   const figs = figurasOrdenadas(d.figuras);
   const maxT = Math.max(1, ...figs.map((f) => f.terminos.length));
   const camT = d.terminos.filter((t) => t.tipo !== 'Exclusión').length, excl = d.terminos.length - camT;
@@ -35,8 +38,8 @@ export function VistaPrevia({ d, hoy, cal, bad, directorio, otras }: Ctx & { otr
       </div>
 
       <div className="blk" style={{ gap: 6 }}>
-        <div className="tg" style={{ justifyContent: 'space-between' }}><span className="kl">Fases electorales</span><span className={clsFase}>{fase ?? 'Sin fase hoy'}</span></div>
-        <div className="pb" role="img" aria-label={`Fases electorales en una línea de tiempo. Hoy: ${fase ?? 'sin fase'}`}>
+        <div className="tg" style={{ justifyContent: 'space-between' }}><span className="kl">Fases</span><span className={clsFase}>{fase ?? 'Sin fase hoy'}</span></div>
+        <div className="pb" role="img" aria-label={`Fases de la campaña en una línea de tiempo. Hoy: ${fase ?? 'sin fase'}`}>
           {d.fases.map((p, i) => {
             const n = diasFase(p);
             const esHoy = i === cal.actual;

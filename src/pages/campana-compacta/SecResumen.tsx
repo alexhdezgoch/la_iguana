@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Vacio } from '../../shell/Estados';
 import { useTabla } from '../../lib/hooks';
-import { ESTADO_EVENTO, REL, SEVERIDAD, diasEntre, fecha, neto, num, pct } from '../../lib/formato';
+import { ESTADO_EVENTO, REL, SEVERIDAD, SIN_FECHA_OBJETIVO, diasEntre, fecha, hitoDe, neto, num, pct } from '../../lib/formato';
 import { ALERTAS_ABIERTAS, type Alerta, type Evento, type Narrativa, type Relacion, type SerieDiaria, type Tema } from '../../lib/tipos';
 import { CargaSeccion, DIRECCION, Tendencia, plural, totalConversacion, type Ctx } from './comun';
 import { narrativasDe } from '../figura/comun';
@@ -52,11 +52,11 @@ export default function SecResumen({ c }: { c: Ctx }) {
               <span className="chip ring">{campana.fase}</span>
               <span className="b">
                 {campana.jornada && faltan != null && faltan >= 0
-                  ? `Jornada electoral el ${fecha(campana.jornada, 'dia')} · faltan ${plural(faltan, 'día', 'días')}`
-                  : campana.jornada ? `Jornada electoral del ${fecha(campana.jornada, 'largo')}` : 'Sin fecha oficial de jornada electoral'}
+                  ? `${hitoDe(campana) ?? 'Fecha objetivo'} el ${fecha(campana.jornada, 'dia')} · faltan ${plural(faltan, 'día', 'días')}`
+                  : campana.jornada ? `${hitoDe(campana) ?? 'Fecha objetivo'}: ${fecha(campana.jornada, 'largo')}` : SIN_FECHA_OBJETIVO}
               </span>
             </div>
-            {!campana.jornada ? <span className="mu">{campana.contienda ? `${campana.contienda} · ` : ''}el reloj electoral se activa cuando se publique la convocatoria</span> : null}
+            {!campana.jornada ? <span className="mu">{campana.contienda ? `${campana.contienda} · ` : ''}la cuenta regresiva aparece cuando la campaña tenga una fecha objetivo</span> : null}
           </div>
           {campana.fase === 'Precampaña' ? (
             <p className="sm" style={{ color: '#454E48', maxWidth: 860 }}>En precampaña no hay cuenta regresiva ni veda. El monitoreo sirve para fijar la línea base de cada figura, seguir los temas locales y medir los primeros eventos antes de que arranque la campaña.</p>

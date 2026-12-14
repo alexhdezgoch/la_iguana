@@ -140,3 +140,37 @@ export function cuando(ts: string | Date | null | undefined, hoy: string, zona =
   const dia = dif === 0 ? 'hoy' : dif === 1 ? 'ayer' : dif === -1 ? 'mañana' : fecha(p.dia, 'corto');
   return `${dia}, ${p.hora}`;
 }
+
+// ---------- fecha objetivo ----------
+// La campaña apunta a una fecha (columna `jornada`) que puede ser cualquier hito: una elección, un lanzamiento,
+// una votación en la Asamblea. El nombre del hito va en campanas.extra.hito; sin nombre se dice "la fecha objetivo".
+
+/** Nombre del hito de la campaña, o null. */
+export function hitoDe(c: { extra?: unknown; hito?: string | null }): string | null {
+  if (c.hito?.trim()) return c.hito.trim();
+  const ex = c.extra as Record<string, unknown> | null | undefined;
+  const h = ex && typeof ex.hito === 'string' ? ex.hito.trim() : '';
+  return h || null;
+}
+/** "Faltan 12 días para Elección (6 jun)" · "Faltan 12 días para la fecha objetivo (6 jun)" · "Hoy: Elección". */
+export function textoFaltan(faltan: number, hito: string | null, fechaObjetivo: string | null): string {
+  const que = hito ?? 'la fecha objetivo';
+  if (faltan === 0) return `Hoy: ${hito ?? 'fecha objetivo'}`;
+  return `Faltan ${faltan} ${faltan === 1 ? 'día' : 'días'} para ${que}${fechaObjetivo ? ` (${fecha(fechaObjetivo, 'corto')})` : ''}`;
+}
+export const SIN_FECHA_OBJETIVO = 'Sin fecha objetivo';
+
+// ---------- impacto ----------
+/** Cómo se muestra el autor de una publicación: el nombre solo si la ingesta lo dejó (figura seguida, medio o figura pública). */
+export const CUENTA_PERSONAL = 'Cuenta personal';
+export function autorDe(m: { fuente?: string | null }): string {
+  const f = m.fuente?.trim();
+  return !f || f === 'Cuenta pública' ? CUENTA_PERSONAL : f;
+}
+/** Impacto en corto: 2400000 → "2.4 M", 84000 → "84 mil", 950 → "950". */
+export function impacto(n: number | null | undefined): string {
+  if (n == null) return 'Sin datos';
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1).replace(/\.0$/, '') + ' M';
+  if (n >= 10_000) return Math.round(n / 1000) + ' mil';
+  return num(n);
+}

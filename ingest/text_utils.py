@@ -82,19 +82,116 @@ def clean_whitespace(text: str | None) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
+# Privacy rule (Alex, Dec 14 2026): a poster is named only when they are a tracked
+# figure, a media outlet, or a public figure worth tracking. Everyone else is
+# "Cuenta personal" and only their numbers are kept.
+CUENTA_PERSONAL = "Cuenta personal"
+# Followers (or subscribers) from which an untracked account counts as a public figure.
+FIGURA_PUBLICA_MIN_SEGUIDORES = 50_000
+
+
+def es_cuenta_publica(
+    *,
+    seguida: bool = False,
+    verificada: bool = False,
+    seguidores: int | None = None,
+) -> bool:
+    """True when the poster may be named: tracked account, platform-verified, or big audience.
+
+    `verificada` must be a real identity check (Instagram/TikTok badge, X legacy or
+    organization badge), never a paid one such as X Premium's blue check.
+    """
+    if seguida or verificada:
+        return True
+    return seguidores is not None and seguidores >= FIGURA_PUBLICA_MIN_SEGUIDORES
+
+
 def sanitize_fuente(author: str | None, is_public_or_media: bool = False) -> str:
-    """Respect La Iguana privacy rule: never store private citizen handles in fuente."""
+    """Never store a private person's handle in fuente: they become "Cuenta personal"."""
     clean = clean_whitespace(author).lstrip("@")
     if is_public_or_media and clean:
         return clean
-    return "Cuenta pública"
+    return CUENTA_PERSONAL
 
 
-def estimate_importancia(interacciones: int | None, alcance: int | None) -> str:
-    inter = interacciones or 0
-    reach = alcance or 0
-    if inter >= 1000 or reach >= 50000:
+# ---------------------------------------------------------------------------
+# Impact score. Keep in sync with public.impacto_mencion() in
+# supabase/migrations/930_impacto.sql (the backfill and metric refresh use it).
+#
+#   exposición  = vistas; si no hay, 10 % de los seguidores del autor (alcance
+#                 orgánico típico); si no hay, el alcance guardado.
+#   interacción = me gusta + 2 × comentarios + 3 × compartidos
+#                 (si no hay desglose, las interacciones totales).
+#   impacto     = exposición + 10 × interacción, mínimo 1.
+#   Sin ningún dato: 5.000 para medios (no hay tráfico por nota) y 100 para redes.
+#
+# It is linear on purpose: one post seen by 2 M people outweighs 500 posts nobody saw.
+# ---------------------------------------------------------------------------
+IMPACTO_ALCANCE_ORGANICO = 0.10
+IMPACTO_PESO_INTERACCION = 10
+IMPACTO_BASE_MEDIO = 5_000
+IMPACTO_BASE_RED = 100
+IMPACTO_ALTO = 50_000
+IMPACTO_MEDIO = 5_000
+CANALES_MEDIO = frozenset({"Medio digital", "Radio", "Televisión"})
+
+
+def _nn(v: object) -> int | None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        n = int(float(v))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return max(0, n)
+
+
+def compute_impacto(
+    *,
+    canal: str | None = None,
+    vistas: object = None,
+    seguidores: object = None,
+    me_gusta: object = None,
+    comentarios: object = None,
+    compartidos: object = None,
+    alcance: object = None,
+    interacciones: object = None,
+) -> int:
+    v, seg, lk, cm, sh = _nn(vistas), _nn(seguidores), _nn(me_gusta), _nn(comentarios), _nn(compartidos)
+    if v is not None:
+        exposicion: int | None = v
+    elif seg is not None:
+        exposicion = int(seg * IMPACTO_ALCANCE_ORGANICO + 0.5)  # half-up, like SQL round()
+    else:
+        exposicion = _nn(alcance)
+    if lk is not None or cm is not None or sh is not None:
+        interaccion: int | None = (lk or 0) + 2 * (cm or 0) + 3 * (sh or 0)
+    else:
+        interaccion = _nn(interacciones)
+    if exposicion is None and interaccion is None:
+        return IMPACTO_BASE_MEDIO if canal in CANALES_MEDIO else IMPACTO_BASE_RED
+    return max(1, (exposicion or 0) + IMPACTO_PESO_INTERACCION * (interaccion or 0))
+
+
+def impacto_de_fila(row: dict) -> int:
+    """Impact of a stored menciones row (uses its metric columns)."""
+    return compute_impacto(
+        canal=row.get("canal"),
+        vistas=row.get("vistas"),
+        seguidores=row.get("seguidores_autor"),
+        me_gusta=row.get("me_gusta"),
+        comentarios=row.get("comentarios"),
+        compartidos=row.get("compartidos"),
+        alcance=row.get("alcance"),
+        interacciones=row.get("interacciones"),
+    )
+
+
+def importancia_por_impacto(impacto: int | None) -> str:
+    imp = impacto or 0
+    if imp >= IMPACTO_ALTO:
         return "alto"
-    if inter >= 100 or reach >= 5000:
+    if imp >= IMPACTO_MEDIO:
         return "medio"
     return "bajo"
+

@@ -10,7 +10,7 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { db } from '../../lib/db';
 import { useTabla } from '../../lib/hooks';
-import { compacto, cuando, fecha, neto, num, pct } from '../../lib/formato';
+import { autorDe, compacto, cuando, fecha, neto, num, pct } from '../../lib/formato';
 import type { FiguraCampana, Narrativa, NotaInterna, PersonaVisible, Tema } from '../../lib/tipos';
 import { useAcciones } from '../../shell/Acciones';
 import { useSesion } from '../../shell/Sesion';
@@ -398,7 +398,7 @@ export function Detalle(p: PropsDetalle) {
                   <div className="td-row" key={i}>
                     <div className="td-row-main">
                       <span className="td-row-title">{x.descripcion ?? 'Publicación'}</span>
-                      <span className="td-muted">{[x.canal, x.fuente].filter(Boolean).join(' · ')}</span>
+                      <span className="td-muted">{[x.canal, autorDe(x)].filter(Boolean).join(' · ')}</span>
                     </div>
                     {x.alcance != null ? <span className="td-muted td-nowrap">Alcance {num(x.alcance)}</span> : null}
                   </div>
