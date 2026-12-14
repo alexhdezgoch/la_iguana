@@ -1,0 +1,160 @@
+// POST /api/redactar  { envio_id, secciones?: string[] }
+// Redacta con Claude las secciones de análisis de un envío en revisión y las guarda en reporte_envios.contenido.
+// Todo se lee y se escribe con el token de quien llama: las reglas de acceso de la base aplican igual que en la app.
+// Solo Administración y Análisis de la campaña del envío pueden pedirlo. La llave de Anthropic vive solo en el servidor.
+import Anthropic from '@anthropic-ai/sdk';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { Contenido } from '../src/lib/reportes/documento.js';
+import {
+  ESQUEMA, MAX_INTENTOS, SISTEMA, aplicarBorrador, calidad, lineaMetodo, mensajeUsuario, seccionesIa,
+  type ContextoRedaccion, type MetodoSentimiento,
+} from '../src/lib/reportes/redaccion-nucleo.js';
+
+const MODELO = process.env.ANTHROPIC_REPORTES_MODEL || 'claude-opus-5-5';
+const ROLES = ['Administración', 'Análisis'];
+const ABIERTOS = ['En revisión', 'Borrador'];
+
+const json = (status: number, cuerpo: unknown) => new Response(JSON.stringify(cuerpo), { status, headers: { 'content-type': 'application/json' } });
+
+export interface Dependencias { anthropic?: Pick<Anthropic, 'beta'>; supabaseUrl?: string; supabaseAnon?: string }
+
+export async function POST(request: Request): Promise<Response> {
+  return manejar(request, {});
+}
+
+export async function manejar(request: Request, dep: Dependencias): Promise<Response> {
+  const url = dep.supabaseUrl ?? process.env.VITE_SUPABASE_URL ?? process.env.SUPABASE_URL;
+  const anon = dep.supabaseAnon ?? process.env.VITE_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY;
+  if (!url || !anon) return json(500, { error: 'Falta la configuración de Supabase en el servidor.' });
+  if (!dep.anthropic && !process.env.ANTHROPIC_API_KEY) return json(503, { error: 'La redacción con IA no está configurada (falta ANTHROPIC_API_KEY en Vercel).' });
+
+  const jwt = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  if (!jwt) return json(401, { error: 'Inicia sesión para redactar.' });
+  let cuerpo: { envio_id?: unknown; secciones?: unknown };
+  try {
+    const texto = await request.text();
+    if (texto.length > 10_000) return json(413, { error: 'Pedido demasiado grande.' });
+    cuerpo = JSON.parse(texto);
+  } catch { return json(400, { error: 'Pedido inválido.' }); }
+  const envioId = typeof cuerpo.envio_id === 'string' ? cuerpo.envio_id : null;
+  const ids = Array.isArray(cuerpo.secciones) ? cuerpo.secciones.filter((x): x is string => typeof x === 'string') : undefined;
+  if (!envioId) return json(400, { error: 'Falta envio_id.' });
+
+  const sb = createClient(url, anon, { global: { headers: { Authorization: `Bearer ${jwt}` } }, auth: { persistSession: false, autoRefreshToken: false } });
+  const { data: usuario, error: errUsuario } = await sb.auth.getUser(jwt);
+  if (errUsuario || !usuario?.user) return json(401, { error: 'Tu sesión venció. Vuelve a entrar.' });
+
+  const envio = await leerEnvio(sb, envioId);
+  if (!envio) return json(404, { error: 'Envío no encontrado o sin acceso.' });
+  const { data: rol } = await sb.rpc('mi_rol', { p_campana: envio.campana_id });
+  if (!ROLES.includes(String(rol))) return json(403, { error: 'Solo Administración y Análisis pueden redactar reportes.' });
+  if (!ABIERTOS.includes(envio.estado)) return json(409, { error: 'Este envío ya salió de revisión: no se vuelve a redactar.' });
+  const contenido = envio.contenido as Contenido;
+  if (!seccionesIa(contenido, ids).length) return json(400, { error: 'Este envío no tiene secciones de análisis para redactar.' });
+  const intentos = (contenido.redaccion?.intentos ?? 0) + 1;
+  if (intentos > MAX_INTENTOS) return json(429, { error: `Este envío ya se redactó ${MAX_INTENTOS} veces. Escribe los cambios a mano.` });
+  if (contenido.redaccion?.estado === 'pendiente' && contenido.redaccion.generado_en && Date.now() - Date.parse(contenido.redaccion.generado_en) < 120_000) {
+    return json(409, { error: 'Ya se está redactando este envío. Espera un momento.' });
+  }
+
+  const ctx = await contexto(sb, envio.campana_id);
+  if (!ctx) return json(404, { error: 'Campaña no encontrada.' });
+  const inicio = new Date().toISOString();
+  await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'pendiente', generado_en: inicio, intentos, error: undefined } }));
+
+  let respuesta: unknown;
+  try {
+    respuesta = await llamarModelo(dep.anthropic ?? new Anthropic({ timeout: 110_000, maxRetries: 1 }), mensajeUsuario(contenido, ctx, ids));
+  } catch (e) {
+    const motivo = describir(e);
+    await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'fallo', error: motivo, intentos } }));
+    return json(502, { error: `La IA no pudo redactar: ${motivo}` });
+  }
+
+  // Se aplica sobre la copia más reciente del envío: si alguien editó otra sección mientras tanto, no se pisa.
+  let avisos: string[] = [];
+  const final = await guardar(sb, envioId, (c) => {
+    const r = aplicarBorrador(c, ctx, respuesta, ids);
+    avisos = r.avisos;
+    const cal = calidad(ctx);
+    return { ...r.contenido, redaccion: { estado: 'lista', modelo: MODELO, generado_en: new Date().toISOString(), intentos, metodo: lineaMetodo(ctx.metodo), avisos: cal.avisos } };
+  });
+  if (!final) return json(409, { error: 'El envío cambió de estado mientras se redactaba.' });
+  return json(200, { contenido: final, avisos });
+}
+
+async function llamarModelo(cliente: Pick<Anthropic, 'beta'>, mensaje: string): Promise<unknown> {
+  const r = await cliente.beta.messages.create({
+    model: MODELO,
+    max_tokens: 16000,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    system: SISTEMA,
+    messages: [{ role: 'user', content: mensaje }],
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: ESQUEMA as unknown as Record<string, unknown> } },
+  });
+  if (r.stop_reason === 'refusal') throw new Error('el modelo se negó a redactar este contenido');
+  if (r.stop_reason === 'max_tokens') throw new Error('la respuesta quedó cortada');
+  const bloque = r.content.find((b) => b.type === 'text');
+  if (!bloque || bloque.type !== 'text') throw new Error('el modelo no devolvió texto');
+  return JSON.parse(bloque.text);
+}
+
+function describir(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError) return 'la llave de Anthropic no es válida';
+  if (e instanceof Anthropic.RateLimitError) return 'límite de uso de Anthropic, intenta en unos minutos';
+  if (e instanceof Anthropic.APIConnectionTimeoutError) return 'tardó demasiado, intenta de nuevo';
+  if (e instanceof Anthropic.APIError) return `error ${e.status ?? ''} de Anthropic`.trim();
+  return e instanceof Error ? e.message.slice(0, 200) : 'error desconocido';
+}
+
+interface FilaEnvio { id: string; campana_id: string; estado: string; contenido: unknown }
+async function leerEnvio(sb: SupabaseClient, id: string): Promise<FilaEnvio | null> {
+  const { data } = await sb.from('reporte_envios').select('id,campana_id,estado,contenido').eq('id', id).maybeSingle();
+  return (data as FilaEnvio | null) ?? null;
+}
+
+/** Lee el envío, aplica `f` a su contenido y lo guarda, solo si sigue abierto. Devuelve el contenido guardado. */
+async function guardar(sb: SupabaseClient, id: string, f: (c: Contenido) => Contenido): Promise<Contenido | null> {
+  const fila = await leerEnvio(sb, id);
+  if (!fila || !ABIERTOS.includes(fila.estado)) return null;
+  const nuevo = f((fila.contenido ?? {}) as Contenido);
+  const { error } = await sb.from('reporte_envios').update({ contenido: nuevo }).eq('id', id).in('estado', ABIERTOS);
+  if (error) throw new Error(error.message);
+  return nuevo;
+}
+
+async function contar(sb: SupabaseClient, campana: string, desde: string | null, filtro?: (q: any) => any): Promise<number> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  let q = sb.from('menciones').select('id', { count: 'exact', head: true }).eq('campana_id', campana).neq('estado', 'Descartada');
+  if (desde) q = q.gte('publicada_en', desde);
+  if (filtro) q = filtro(q);
+  const { count, error } = await q;
+  if (error) throw new Error(error.message);
+  return count ?? 0;
+}
+
+async function contexto(sb: SupabaseClient, campanaId: string): Promise<ContextoRedaccion | null> {
+  const { data: c } = await sb.from('campanas').select('id,nombre,titulo_largo,zona_horaria,periodo_inicio,figura_propia_id').eq('id', campanaId).maybeSingle();
+  if (!c) return null;
+  const desde: string | null = c.periodo_inicio ?? null;
+  const [total, ia, clave, manual] = await Promise.all([
+    contar(sb, campanaId, desde),
+    contar(sb, campanaId, desde, (q) => q.is('sentimiento_manual', null).eq('extra->>sentimiento_metodo', 'ia')),
+    contar(sb, campanaId, desde, (q) => q.is('sentimiento_manual', null).eq('extra->>sentimiento_metodo', 'palabras_clave')),
+    contar(sb, campanaId, desde, (q) => q.not('sentimiento_manual', 'is', null)),
+  ]);
+  const metodo: MetodoSentimiento = { total, ia, palabras_clave: clave, manual, sin_registro: Math.max(0, total - ia - clave - manual), desde };
+  const ultima = async (col: string) => {
+    const { data } = await sb.from('menciones').select(col).eq('campana_id', campanaId).not(col, 'is', null).order(col, { ascending: false }).limit(1);
+    return ((data?.[0] as Record<string, string> | undefined)?.[col]) ?? null;
+  };
+  const [datosHasta, ultimaIngesta, figura] = await Promise.all([
+    ultima('publicada_en'), ultima('creada_en'),
+    c.figura_propia_id ? sb.from('figuras').select('nombre').eq('id', c.figura_propia_id).maybeSingle().then((r) => (r.data?.nombre as string | undefined) ?? null) : Promise.resolve(null),
+  ]);
+  const zona = c.zona_horaria || 'America/Caracas';
+  return {
+    campana: c.titulo_largo ?? c.nombre, figura_propia: figura, hoy: new Date().toLocaleDateString('en-CA', { timeZone: zona }), zona,
+    metodo, datos_hasta: datosHasta, ultima_ingesta: ultimaIngesta,
+  };
+}

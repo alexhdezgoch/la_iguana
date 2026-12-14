@@ -16,11 +16,24 @@ export interface CifraDoc { etiqueta: string; valor: string; detalle?: string }
 export interface PuntoDoc { texto: string; por_que?: string; que_hacer?: string }
 export interface SeccionDoc {
   id: string; pagina?: number; titulo: string; ia?: boolean; nota?: string; texto?: string;
+  /** Secciones de análisis (ia): 'ia' = borrador sin tocar, 'editada' = el equipo la cambió, 'revisada' = lista para salir. */
+  revision?: 'ia' | 'editada' | 'revisada'; revisada_por?: string; revisada_en?: string;
+  /** Solo para el equipo, nunca se imprimen: confianza del borrador y avisos (cifras sin respaldo, datos viejos, sentimiento sin IA). */
+  confianza?: 'alta' | 'media' | 'baja'; motivo_confianza?: string; avisos?: string[];
   /** Mensaje cuando la sección no tiene datos todavía. */
   vacio?: string;
   cifras?: CifraDoc[]; puntos?: PuntoDoc[]; items?: ItemDoc[];
 }
-export interface Contenido { tipo_doc?: string; titulo?: string; meta?: string; marca?: 'Consultora' | 'Cliente'; secciones?: SeccionDoc[]; generado_desde?: string }
+export interface Redaccion {
+  estado: 'pendiente' | 'lista' | 'fallo'; modelo?: string; generado_en?: string; intentos?: number; error?: string;
+  /** Línea impresa al final del documento: cómo se clasificó el sentimiento y que el análisis lo revisó el equipo. */
+  metodo?: string; avisos?: string[];
+}
+export interface Contenido {
+  tipo_doc?: string; titulo?: string; meta?: string; marca?: 'Consultora' | 'Cliente'; secciones?: SeccionDoc[]; generado_desde?: string;
+  /** Estado de la redacción con IA de las secciones de análisis. */
+  redaccion?: Redaccion;
+}
 export interface SeccionCfg { id: string; titulo: string; ia?: boolean; activa?: boolean }
 
 // ---------- catálogos fijos de la interfaz ----------
@@ -280,12 +293,11 @@ function generar(d: DatosDoc, id: string, porEvento: boolean): Omit<SeccionDoc, 
 export interface Config {
   tipo: string; nombre: string; secciones: SeccionCfg[];
   marca?: 'Consultora' | 'Cliente';
-  /** Texto de análisis escrito por el equipo, para la sección indicada. */
-  analisis?: { id: string; texto: string } | null;
-  /** Último documento guardado de este reporte: de ahí se toman los textos de las secciones de análisis. */
-  previo?: Contenido | null;
   perfil?: boolean;
 }
+
+/** Texto de las secciones de análisis antes de redactar: la IA las escribe en cada envío y un analista las revisa. */
+export const SIN_REDACTAR = 'La IA redacta esta sección con los datos de cada envío. Un analista la revisa antes de que salga.';
 
 /** Arma el documento con los datos actuales. Las secciones apagadas (activa === false) no entran. */
 export function construir(d: DatosDoc, c: Config): Contenido {
@@ -293,16 +305,10 @@ export function construir(d: DatosDoc, c: Config): Contenido {
   const activas = c.secciones.filter((s) => s.activa !== false);
   const secciones: SeccionDoc[] = activas.map((s, i) => {
     const base = { id: s.id, titulo: s.titulo, ia: !!s.ia, pagina: activas.length > 4 && i >= 3 ? 2 : 1 };
-    const previa = c.previo?.secciones?.find((x) => x.id === s.id);
-    if (c.analisis && c.analisis.id === s.id && c.analisis.texto.trim()) {
-      const texto = c.analisis.texto.trim();
-      // Si el texto es el borrador guardado sin cambios sigue marcado como IA; si lo escribió el equipo, no.
-      return { ...base, ia: base.ia && previa?.texto?.trim() === texto, texto };
-    }
     if (s.ia) {
-      if (previa && (previa.texto || previa.puntos?.length)) return { ...base, nota: previa.nota, texto: previa.texto, puntos: previa.puntos };
-      if (s.id === 'balance' && porEvento) return { ...base, ...generar(d, s.id, porEvento) };
-      return { ...base, vacio: 'Texto de análisis sin escribir. Se escribe en el editor del reporte.' };
+      // El balance que el equipo ya escribió en el evento es texto humano: entra tal cual, sin pasar por la IA.
+      if (s.id === 'balance' && porEvento && d.evento?.veredicto) return { ...base, ia: false, texto: d.evento.veredicto };
+      return { ...base, vacio: SIN_REDACTAR };
     }
     return { ...base, ...generar(d, s.id, porEvento) };
   });

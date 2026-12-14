@@ -316,6 +316,19 @@ await espera('[13] select * de personas se rechaza (la app pide columnas)', 'ana
 await espera('[13] analista lee las columnas visibles de personas', 'analista', cuenta('select id, org_id, nombre, nombre_corto, iniciales, email, puesto, rol_org, activa, extra, creada_en from personas'), alguno);
 await espera('[13] nadie filtra personas por user_id', 'admin', cuenta(`select id from personas where user_id is not null`), rechaza);
 
+// 14. Reportes redactados por la IA (940): el cliente no ve borradores y nada sale con análisis sin revisar.
+const sinRev = JSON.stringify({ secciones: [{ id: 'esencial', titulo: 'Lo esencial', ia: true, texto: 'x', revision: 'ia' }, { id: 'cifras', titulo: 'Cifras' }] });
+const rev = JSON.stringify({ secciones: [{ id: 'esencial', titulo: 'Lo esencial', ia: true, texto: 'x', revision: 'revisada' }] });
+await espera('[14] cliente no ve envíos en revisión ni borradores', 'cliente', cuenta(`select id from reporte_envios where estado in ('En revisión','Borrador')`), n(0));
+await espera('[14] cliente ve envíos entregados', 'cliente', cuenta(`select id from reporte_envios where estado = 'Entregado'`), alguno);
+await espera('[14] analista ve envíos en revisión', 'analista', cuenta(`select id from reporte_envios where estado = 'En revisión'`), alguno);
+await espera('[14] aprobar con una sección IA sin revisar se rechaza', 'analista', afecta(`update reporte_envios set contenido = $1::jsonb, estado = 'Pendiente de envío' where id = 'pres-envio-cliente-0503'`, [sinRev]), rechaza);
+await espera('[14] aprobar con todo revisado pasa', 'analista', afecta(`update reporte_envios set contenido = $1::jsonb, estado = 'Pendiente de envío' where id = 'pres-envio-cliente-0503'`, [rev]), n(1));
+await espera('[14] editar el borrador sin aprobar pasa', 'analista', afecta(`update reporte_envios set contenido = $1::jsonb where id = 'pres-envio-cliente-0503'`, [sinRev]), n(1));
+await espera('[14] documento anterior a la IA (sin revision) se aprueba', 'analista', afecta(`update reporte_envios set estado = 'Pendiente de envío' where id = 'pres-envio-cliente-0503'`), n(1));
+await espera('[14] la ingesta tampoco crea envíos listos con análisis sin revisar', 'base', afecta(`insert into reporte_envios (campana_id, reporte_id, estado, contenido) values ('presidenciales', 'pres-rep-diario', 'Pendiente de envío', $1::jsonb)`, [sinRev]), rechaza);
+await espera('[14] un envío nuevo nace en revisión', 'base', async (c) => (await c.query(`insert into reporte_envios (campana_id, reporte_id) values ('presidenciales', 'pres-rep-diario') returning estado`)).rows[0].estado, vale('En revisión'));
+
 console.log(`\n${casos - fallas} de ${casos} casos pasan.`);
 await pool.end();
 process.exit(fallas ? 1 : 0);

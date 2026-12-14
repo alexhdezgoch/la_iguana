@@ -1021,14 +1021,18 @@ def classify_pending_mentions(
 
         existing_sentimiento = mention.get("sentimiento")
         sentimiento: str | None = existing_sentimiento if existing_sentimiento in VALID_SENTIMIENTOS else None
+        # How the label was produced, so reports can disclose it: "ia" or "palabras_clave".
+        metodo: str | None = None
         if sentimiento is None and mention_id and mention_id in llm_results:
             sentimiento = llm_results[mention_id]
             if sentimiento is not None:
                 summary["llm_used"] += 1
+                metodo = "ia"
 
         if sentimiento is None:
             sentimiento = classify_sentiment_lexicon(full_text)
             summary["lexicon_used"] += 1
+            metodo = "palabras_clave"
 
         impacto = mention.get("impacto")
         if impacto is None:
@@ -1047,6 +1051,10 @@ def classify_pending_mentions(
             "requiere_revision": requiere_revision,
             "estado": "Procesada",
         }
+
+        if metodo:
+            extra = mention.get("extra") if isinstance(mention.get("extra"), dict) else {}
+            patch["extra"] = {**extra, "sentimiento_metodo": metodo}
 
         if mention_id and matched_figuras:
             for fid, spans in matched_figuras:
@@ -1246,6 +1254,7 @@ if __name__ == "__main__":
     assert by_id["m-1"]["narrativa_id"] == "nar-1"
     assert by_id["m-1"]["evento_id"] == "ev-mitin"
     assert by_id["m-1"]["sentimiento"] == "Favorable"
+    assert by_id["m-1"]["extra"]["sentimiento_metodo"] == "palabras_clave", by_id["m-1"].get("extra")
     assert by_id["m-1"]["importancia"] == "alto"
 
     assert by_id["m-2"]["figura_id"] == "fig-dr"

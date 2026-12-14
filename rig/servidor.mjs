@@ -71,6 +71,9 @@ function filtro(col, expr, params) {
   const i = expr.indexOf('.');
   const op = expr.slice(0, i), val = expr.slice(i + 1);
   let sql;
+  // Columna JSON como en PostgREST: extra->>clave.
+  const ruta = /^([a-z_][a-z0-9_]*)->>([a-z_][a-z0-9_]*)$/.exec(col);
+  if (ruta) { const c = `${ident(ruta[1])}->>'${ruta[2]}'`; return (niega ? (x) => `not (${x})` : (x) => x)(filtroSql(c, op, val, params)); }
   if (op === 'is') {
     if (!['null', 'true', 'false'].includes(val)) throw err(400, 'PGRST100', `is.${val} no válido`);
     sql = `${ident(col)} is ${val}`;
@@ -86,6 +89,11 @@ function filtro(col, expr, params) {
     sql = `${ident(col)} ${OPS[op]} $${params.length}`;
   } else throw err(400, 'PGRST100', `Operador no soportado en el banco de pruebas: ${op}`);
   return niega ? `not (${sql})` : sql;
+}
+function filtroSql(c, op, val, params) {
+  if (op === 'is' && ['null', 'true', 'false'].includes(val)) return `${c} is ${val}`;
+  if (OPS[op]) { params.push(val); return `${c} ${OPS[op]} $${params.length}`; }
+  throw err(400, 'PGRST100', `Operador no soportado en el banco de pruebas: ${op}`);
 }
 function donde(url, params) {
   const partes = [];

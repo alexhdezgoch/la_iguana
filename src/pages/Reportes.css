@@ -239,3 +239,13 @@
   .pg-reportes .pv2{flex:1 1 100%;align-items:flex-start;text-align:left}
   .pg-reportes .pi>.bar~.pv2{flex:none}
 }
+
+/* Revisión del análisis redactado por la IA (VerEnvio → PanelRevision) */
+.pg-reportes .rep-rev{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-top:1px solid var(--div)}
+.pg-reportes .rep-rev:first-of-type{border-top:0}
+.pg-reportes .rep-rev-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.pg-reportes .rep-rev-head .chip{font-size:11px;line-height:16px;padding:1px 6px}
+.pg-reportes .rep-rev-punto{display:flex;flex-direction:column;gap:4px;padding-left:8px;border-left:2px solid var(--div)}
+.pg-reportes .rep-rev-acts{display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
+.pg-reportes .rep-avisos{margin:0;padding:6px 10px 6px 24px;border-radius:6px;background:#FBF3D9;color:#7A5A00;font-size:12px;line-height:17px}
+.pg-reportes .rep-avisos li+li{margin-top:2px}

@@ -14,14 +14,14 @@ import { fecha, rango } from '../../lib/formato';
 import type { Evento, Persona, Reporte, ReportePlantilla } from '../../lib/tipos';
 import { Documento, imprimir, paginas } from '../../lib/reportes/DocumentoVista';
 import {
-  ANALISIS_TIPO, DIAS_SEMANA, FORMATOS_DEST, FRECUENCIAS, SECCIONES_TIPO, TABLAS_DOC, TIPOS_REPORTE,
-  cargarDatos, construir, eventoPorDefecto, type Contenido, type SeccionCfg,
+  DIAS_SEMANA, FORMATOS_DEST, FRECUENCIAS, SECCIONES_TIPO, TABLAS_DOC, TIPOS_REPORTE,
+  cargarDatos, construir, eventoPorDefecto, type SeccionCfg,
 } from '../../lib/reportes/documento';
 import { contarDest, listasDe, marcaDe, nombreDest, pieDe, proximoEnvio, textoProgramacion, type Destinatario } from './util';
 
 interface Form {
   nombre: string; tipo: string; frecuencia: string; hora: string; dia: string; destinatarios: Destinatario[]; secciones: SeccionCfg[];
-  requiere_aprobacion: boolean; marca: 'Consultora' | 'Cliente'; confidencial: boolean; seccion_analisis: string; texto_analisis: string; evento_id: string | null;
+  marca: 'Consultora' | 'Cliente'; confidencial: boolean; evento_id: string | null;
 }
 const PROGRAMA: Record<string, { frecuencia: string; hora: string; dia: string }> = {
   'Corte diario': { frecuencia: 'Diario', hora: '07:00', dia: 'lunes' },
@@ -32,22 +32,17 @@ const PROGRAMA: Record<string, { frecuencia: string; hora: string; dia: string }
 const ETIQ_FREC: Record<string, string> = { Diario: 'Diario', Semanal: 'Semanal', 'Por evento': 'Por evento', 'Una vez': 'Una vez' };
 const ETIQ_TIPO: Record<string, string> = { 'Corte diario': 'Diario', 'Semanal de narrativas': 'Semanal', 'Post-evento': 'Post-evento', 'A la medida': 'A la medida' };
 
-function textoPrevio(previo: Contenido | null, id: string): string {
-  return previo?.secciones?.find((s) => s.id === id)?.texto ?? '';
-}
 function seccionesBase(tipo: string, plantillas: ReportePlantilla[]): SeccionCfg[] {
   const p = plantillas.find((x) => x.tipo === tipo && x.etiqueta === 'Base') ?? null;
   const l = (p?.secciones as SeccionCfg[] | undefined) ?? SECCIONES_TIPO[tipo] ?? SECCIONES_TIPO['A la medida'];
   return l.map((s) => ({ id: s.id, titulo: s.titulo, ia: !!s.ia, activa: true }));
 }
-function inicial(r: Reporte | null, p: ReportePlantilla | null, previo: Contenido | null, plantillas: ReportePlantilla[]): Form {
+function inicial(r: Reporte | null, p: ReportePlantilla | null, plantillas: ReportePlantilla[]): Form {
   if (r) {
-    const ana = r.extra?.seccion_analisis ?? ANALISIS_TIPO[r.tipo] ?? '';
     return {
       nombre: r.nombre, tipo: r.tipo, frecuencia: r.frecuencia ?? 'Una vez', hora: r.hora ?? '', dia: r.extra?.dia ?? 'lunes',
       destinatarios: (r.destinatarios as Destinatario[]) ?? [], secciones: (r.secciones as SeccionCfg[]).map((s) => ({ ...s, activa: s.activa !== false })),
-      requiere_aprobacion: r.requiere_aprobacion, marca: r.extra?.marca === 'Cliente' ? 'Cliente' : 'Consultora', confidencial: r.extra?.confidencial !== false,
-      seccion_analisis: ana, texto_analisis: r.extra?.texto_analisis ?? textoPrevio(previo, ana), evento_id: r.evento_id,
+      marca: r.extra?.marca === 'Cliente' ? 'Cliente' : 'Consultora', confidencial: r.extra?.confidencial !== false, evento_id: r.evento_id,
     };
   }
   const tipo = p?.tipo ?? 'Corte diario';
@@ -55,17 +50,17 @@ function inicial(r: Reporte | null, p: ReportePlantilla | null, previo: Contenid
   return {
     nombre: p?.nombre ?? 'Reporte sin título', tipo, ...prog, destinatarios: [],
     secciones: p ? (p.secciones as SeccionCfg[]).map((s) => ({ id: s.id, titulo: s.titulo, ia: !!s.ia, activa: true })) : seccionesBase(tipo, plantillas),
-    requiere_aprobacion: tipo !== 'Corte diario', marca: p?.marca ?? 'Consultora', confidencial: true, seccion_analisis: ANALISIS_TIPO[tipo] ?? '', texto_analisis: '', evento_id: null,
+    marca: p?.marca ?? 'Consultora', confidencial: true, evento_id: null,
   };
 }
 
 export interface PropsEditor {
   reporte: Reporte | null; plantilla: ReportePlantilla | null; plantillas: ReportePlantilla[]; reportes: Reporte[];
-  previo: Contenido | null; personas: Persona[]; eventos: Evento[];
+  personas: Persona[]; eventos: Evento[];
   volver: () => void; abrir: (id: string) => void; enviarAhora: (r: Reporte) => Promise<void>; ocupado: string | null;
 }
 
-export function Editor({ reporte, plantilla, plantillas, reportes, previo, personas, eventos, volver, abrir, enviarAhora, ocupado }: PropsEditor) {
+export function Editor({ reporte, plantilla, plantillas, reportes, personas, eventos, volver, abrir, enviarAhora, ocupado }: PropsEditor) {
   const campana = useCampana();
   const cid = campana.id;
   const hoy = hoyDe(campana);
@@ -74,7 +69,7 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
   const { org } = useSesion();
   const { aviso } = useAcciones();
   const listas = listasDe(campana);
-  const base = useMemo(() => inicial(reporte, plantilla, previo, plantillas), [reporte, plantilla, previo, plantillas]);
+  const base = useMemo(() => inicial(reporte, plantilla, plantillas), [reporte, plantilla, plantillas]);
   const [form, setForm] = useState<Form>(base);
   const [guardando, setGuardando] = useState(false);
   const [plantillaGuardada, setPlantillaGuardada] = useState(false);
@@ -89,13 +84,11 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
   );
   const contenido = datos.datos ? construir(datos.datos, {
     tipo: form.tipo, nombre: form.nombre || 'Reporte', secciones: form.secciones, marca: form.marca,
-    analisis: form.seccion_analisis ? { id: form.seccion_analisis, texto: form.texto_analisis } : null, previo,
   }) : null;
   const pags = contenido ? paginas(contenido) : [];
   const marca = marcaDe(form.marca, campana, org);
   const pie = pieDe(form.marca, form.confidencial, campana, org);
   const activas = form.secciones.filter((s) => s.activa !== false);
-  const anaSec = form.secciones.find((s) => s.id === form.seccion_analisis) ?? null;
   const totalDest = contarDest(form.destinatarios, listas);
 
   if (!nuevo && !reporte) {
@@ -114,8 +107,7 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
 
   const cambiarTipo = (tipo: string) => {
     const prog = PROGRAMA[tipo] ?? PROGRAMA['A la medida'];
-    const ana = ANALISIS_TIPO[tipo] ?? '';
-    cambiar({ tipo, secciones: seccionesBase(tipo, plantillas), seccion_analisis: ana, texto_analisis: '', frecuencia: prog.frecuencia, hora: prog.hora || form.hora, evento_id: null });
+    cambiar({ tipo, secciones: seccionesBase(tipo, plantillas), frecuencia: prog.frecuencia, hora: prog.hora || form.hora, evento_id: null });
   };
   const ciclar = (i: number) => {
     const l = [...form.destinatarios];
@@ -141,9 +133,9 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
       const prog = !reporte || reporte.frecuencia !== form.frecuencia || (reporte.hora ?? '') !== form.hora || (reporte.extra?.dia ?? 'lunes') !== form.dia;
       const evProx = form.frecuencia === 'Por evento' ? proximosEventos[0] ?? null : null;
       const hora = form.frecuencia === 'Diario' || form.frecuencia === 'Semanal' ? form.hora || '07:00' : form.hora || null;
-      const extra: Record<string, unknown> = { ...(reporte?.extra ?? {}), marca: form.marca, confidencial: form.confidencial, seccion_analisis: form.seccion_analisis || undefined };
-      if (form.texto_analisis.trim() && form.texto_analisis !== textoPrevio(previo, form.seccion_analisis)) extra.texto_analisis = form.texto_analisis;
-      else delete extra.texto_analisis;
+      const extra: Record<string, unknown> = { ...(reporte?.extra ?? {}), marca: form.marca, confidencial: form.confidencial };
+      // El análisis ya no se escribe en el reporte: la IA lo redacta en cada envío y un analista lo revisa.
+      delete extra.texto_analisis; delete extra.seccion_analisis;
       if (form.frecuencia === 'Semanal') extra.dia = form.dia; else delete extra.dia;
       if (prog) {
         extra.descripcion = textoProgramacion(form.frecuencia, hora, form.dia);
@@ -153,7 +145,7 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
       const fila: Partial<Reporte> = {
         nombre: form.nombre.trim() || 'Reporte sin título', tipo: form.tipo, frecuencia: form.frecuencia, hora,
         destinatarios: form.destinatarios as Reporte['destinatarios'], secciones: form.secciones as Reporte['secciones'],
-        requiere_aprobacion: form.requiere_aprobacion, evento_id: form.tipo === 'Post-evento' ? form.evento_id : null, extra,
+        requiere_aprobacion: true, evento_id: form.tipo === 'Post-evento' ? form.evento_id : null, extra,
       };
       if (prog) fila.proximo_envio = proximoEnvio(form.frecuencia, hora, form.dia, hoy, zona, evProx?.fecha_fin ?? evProx?.fecha_inicio);
       if (reporte) {
@@ -271,7 +263,7 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
                     onClick={() => cambiar({ secciones: form.secciones.map((x, j) => (j === i ? { ...x, activa: !on } : x)) })}
                   />
                   <span className={on ? 'sm' : 'sm off'} style={{ flex: 1, minWidth: 0 }}>{s.titulo}</span>
-                  {s.ia ? <span className="rep-tpl-tag" title="Texto de análisis, revisar">IA</span> : null}
+                  {s.ia ? <span className="rep-tpl-tag" title="La IA la redacta en cada envío; un analista la revisa">IA</span> : null}
                 </div>
               );
             })}
@@ -327,13 +319,10 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
               ) : null}
               <span className="rep-cell-sub">{textoProgramacion(form.frecuencia, form.hora, form.dia)} Hora de {zona.split('/').pop()?.replace(/_/g, ' ')}.</span>
             </div>
-            {anaSec ? (
-              <div className="fld">
-                <label htmlFor="rep-texto" className="kl">Texto de análisis · {anaSec.titulo}</label>
-                <textarea id="rep-texto" className="ta" rows={4} value={form.texto_analisis} disabled={ro} placeholder="Escribe el análisis que acompaña al reporte." onChange={(e) => cambiar({ texto_analisis: e.target.value })} />
-                <span className="rep-cell-sub">{form.texto_analisis && form.texto_analisis === textoPrevio(previo, form.seccion_analisis) ? 'Borrador IA del último reporte, revisar. ' : ''}Lo que edites aquí cambia en la vista previa.</span>
-              </div>
-            ) : null}
+            <div className="fld">
+              <span className="kl">Texto de análisis</span>
+              <span className="rep-cell-sub">Las secciones marcadas IA las redacta la IA con los datos de cada envío. Cada envío pasa por revisión: un analista corrige y marca cada sección como revisada antes de aprobarlo.</span>
+            </div>
           </div>
 
           <Divider />
@@ -379,10 +368,6 @@ export function Editor({ reporte, plantilla, plantillas, reportes, previo, perso
             <div className="rep-pane-item" style={{ padding: '4px 0', borderBottom: 0 }}>
               <button type="button" className="tg" aria-pressed={form.confidencial} aria-label='Pie "Confidencial"' disabled={ro} onClick={() => cambiar({ confidencial: !form.confidencial })} />
               <span className="sm">Pie "Confidencial"</span>
-            </div>
-            <div className="rep-pane-item" style={{ padding: '4px 0', borderBottom: 0 }}>
-              <button type="button" className="tg" aria-pressed={form.requiere_aprobacion} aria-label="Requiere aprobación" disabled={ro} onClick={() => cambiar({ requiere_aprobacion: !form.requiere_aprobacion })} />
-              <span className="sm">Requiere aprobación antes de enviar</span>
             </div>
             {!ro ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 4 }}>

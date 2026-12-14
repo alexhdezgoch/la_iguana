@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node", "vite/client"], "lib": ["ES2022", "DOM"] },
+  "include": ["api", "src/lib/reportes/redaccion-nucleo.ts", "src/lib/reportes/documento.ts"]
+}

@@ -135,14 +135,11 @@ export function periodoEnvio(a: string | null, b: string | null, zona: string): 
   return `${fecha(da, 'corto')} ${ha} a ${fecha(db, 'corto')} ${hb}`;
 }
 
-/** Crea la fila "Pendiente de envío" de un reporte con una copia del documento armado con los datos de hoy. */
-export async function ponerEnCola(r: Reporte, o: { campana: Campana; hoy: string; personaId: string | null; listas: Lista[]; previo: Contenido | null }) {
+/** Crea un envío "En revisión" con una copia del documento armado con los datos de hoy. La IA redacta el análisis al abrirlo. */
+export async function ponerEnCola(r: Reporte, o: { campana: Campana; hoy: string; listas: Lista[] }) {
   const { campana, hoy } = o;
   const datos = await cargarDatos(campana, hoy, { eventoId: r.evento_id, conEvento: r.tipo === 'Post-evento' });
-  const contenido = construir(datos, {
-    tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca,
-    analisis: r.extra?.seccion_analisis && r.extra?.texto_analisis ? { id: r.extra.seccion_analisis, texto: r.extra.texto_analisis } : null, previo: o.previo,
-  });
+  const contenido = construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca });
   const z = campana.zona_horaria;
   const ev = r.tipo === 'Post-evento' ? datos.evento : null;
   const ini = ev?.fecha_inicio ?? campana.periodo_inicio, fin = ev?.fecha_fin ?? ev?.fecha_inicio ?? campana.periodo_fin ?? hoy;
@@ -150,10 +147,14 @@ export async function ponerEnCola(r: Reporte, o: { campana: Campana; hoy: string
     campana_id: campana.id, reporte_id: r.id,
     titulo: `${r.nombre} · ${ev ? ev.nombre : fecha(hoy, 'corto')} · a mano`,
     periodo_inicio: ini ? instante(ini, '00:00', z) : null, periodo_fin: fin ? instante(fin, '23:59:59', z) : null,
-    estado: 'Pendiente de envío', destinatarios: contarDest(r.destinatarios, o.listas), entregados: 0,
-    aprobado_por: r.requiere_aprobacion ? o.personaId : null,
-    contenido: contenido as Record<string, unknown>,
-    extra: { nota: 'En cola, sin enviar', origen: 'manual', pedido_por: o.personaId, evento_id: ev?.id ?? undefined },
+    estado: 'En revisión', destinatarios: contarDest(r.destinatarios, o.listas), entregados: 0, aprobado_por: null,
+    contenido: { ...contenido, redaccion: { estado: 'pendiente' } } as Record<string, unknown>,
+    extra: { nota: 'En revisión: la IA redacta el análisis y un analista lo corrige', origen: 'manual', evento_id: ev?.id ?? undefined },
   });
 }
 
+/** Arma el documento de un envío que llegó sin copia (los que crea la ingesta programada). */
+export async function armarDocumento(r: Reporte, o: { campana: Campana; hoy: string }): Promise<Contenido> {
+  const datos = await cargarDatos(o.campana, o.hoy, { eventoId: r.evento_id, conEvento: r.tipo === 'Post-evento' });
+  return construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca });
+}
