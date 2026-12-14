@@ -138,8 +138,7 @@ export function periodoEnvio(a: string | null, b: string | null, zona: string): 
 /** Crea un envío "En revisión" con una copia del documento armado con los datos de hoy. La IA redacta el análisis al abrirlo. */
 export async function ponerEnCola(r: Reporte, o: { campana: Campana; hoy: string; listas: Lista[] }) {
   const { campana, hoy } = o;
-  const datos = await cargarDatos(campana, hoy, { eventoId: r.evento_id, conEvento: r.tipo === 'Post-evento' });
-  const contenido = construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca });
+  const { contenido, datos } = await armar(r, { campana, hoy });
   const z = campana.zona_horaria;
   const ev = r.tipo === 'Post-evento' ? datos.evento : null;
   const ini = ev?.fecha_inicio ?? campana.periodo_inicio, fin = ev?.fecha_fin ?? ev?.fecha_inicio ?? campana.periodo_fin ?? hoy;
@@ -155,6 +154,9 @@ export async function ponerEnCola(r: Reporte, o: { campana: Campana; hoy: string
 
 /** Arma el documento de un envío que llegó sin copia (los que crea la ingesta programada). */
 export async function armarDocumento(r: Reporte, o: { campana: Campana; hoy: string }): Promise<Contenido> {
+  return (await armar(r, o)).contenido;
+}
+async function armar(r: Reporte, o: { campana: Campana; hoy: string }) {
   const datos = await cargarDatos(o.campana, o.hoy, { eventoId: r.evento_id, conEvento: r.tipo === 'Post-evento' });
-  return construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca });
+  return { datos, contenido: construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca }) };
 }

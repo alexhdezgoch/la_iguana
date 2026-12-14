@@ -84,7 +84,11 @@ espera('redacción lista con línea de método', fila.redaccion?.estado === 'lis
 const aprobar = async () => { try { await pool.query(`update reporte_envios set estado = 'Pendiente de envío' where id = 'prueba-ia-1'`); return true; } catch { return false; } };
 espera('no se aprueba con el borrador sin revisar', !(await aprobar()));
 await pool.query(`update reporte_envios set contenido = jsonb_set(contenido, '{secciones}', (select jsonb_agg(case when s->>'ia' = 'true' then s || '{"revision":"revisada"}' else s end) from jsonb_array_elements(contenido->'secciones') s)) where id = 'prueba-ia-1'`);
+const r0 = await pedir('analista@rig.test', { envio_id: 'prueba-ia-1' });
+espera('redactar todo no pisa lo ya revisado', r0.status === 400, JSON.stringify(r0));
 espera('se aprueba con todo revisado', await aprobar());
+const limpio = (await pool.query(`select contenido from reporte_envios where id = 'prueba-ia-1'`)).rows[0].contenido;
+espera('al aprobar se quitan avisos y confianza', !limpio.secciones.some((s) => s.avisos || s.confianza) && !limpio.redaccion.avisos, JSON.stringify(limpio.secciones[0]));
 
 const r2 = await pedir('cliente@rig.test', { envio_id: 'prueba-ia-1' });
 espera('cliente no puede redactar', r2.status === 403 || r2.status === 404, JSON.stringify(r2));

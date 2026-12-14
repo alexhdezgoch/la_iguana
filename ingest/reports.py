@@ -287,8 +287,6 @@ def generate_due_reports(
     # Generation never emails anything: every envío starts "En revisión". The app builds the document,
     # Claude drafts the analysis (api/redactar.ts) and an analyst reviews it before it can be approved.
     # Migration 940 enforces this in the database too.
-    personas_by_id: dict[str, dict[str, Any]] = {}
-
     envios_created = 0
     emails_sent = 0  # kept in the summary shape; generation never sends (see above)
     envios_summary: list[dict[str, Any]] = []
@@ -340,7 +338,7 @@ def generate_due_reports(
             "html": html_summary,
         }
 
-        dest_count = _count_destinatarios(report, _resolve_recipient_emails(report, personas_by_id))
+        dest_count = _count_destinatarios(report, _resolve_recipient_emails(report, {}))
 
         estado = "En revisión"
         enviado_en: str | None = None

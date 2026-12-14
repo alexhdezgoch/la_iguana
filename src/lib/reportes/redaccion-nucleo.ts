@@ -26,7 +26,8 @@ export const UMBRAL_SIN_IA = 0.2;
 /** Redacciones por envío: corta gastos si alguien insiste. */
 export const MAX_INTENTOS = 8;
 
-const PUNTOS_SECCION = new Set(['reco']);
+/** Secciones que se escriben como puntos (texto, por qué importa, qué hacer) en vez de prosa. */
+export const PUNTOS_SECCION = new Set(['reco']);
 
 export const ESQUEMA = {
   type: 'object',
@@ -130,7 +131,7 @@ export function lineaMetodo(m: MetodoSentimiento): string {
     m.palabras_clave ? `${pctTexto(m.palabras_clave, m.total)} por palabras clave` : null,
     m.sin_registro ? `${pctTexto(m.sin_registro, m.total)} sin registro del método` : null,
   ].filter(Boolean);
-  return `Sentimiento de ${miles(m.total)} menciones: ${partes.join(', ')}. Textos de análisis redactados con IA y revisados por el equipo.`;
+  return `Sentimiento de ${miles(m.total)} menciones: ${partes.join(', ')}. Textos de análisis redactados con IA; un analista los revisa antes del envío.`;
 }
 
 export function mensajeUsuario(c: Contenido, ctx: ContextoRedaccion, ids?: string[]): string {
@@ -193,7 +194,8 @@ export function aplicarBorrador(c: Contenido, ctx: ContextoRedaccion, respuesta:
   const lista: BorradorSeccion[] = Array.isArray((respuesta as { secciones?: unknown })?.secciones) ? (respuesta as { secciones: BorradorSeccion[] }).secciones : [];
   const conocidos = numerosConocidos(datosParaModelo(c, ctx));
   const { tope } = calidad(ctx);
-  const objetivo = new Set(seccionesIa(c, ids).map((s) => s.id));
+  // Sin ids (redacción completa) no se pisa lo que el equipo ya tocó mientras la IA trabajaba.
+  const objetivo = new Set(seccionesIa(c, ids).filter((s) => ids || (s.revision !== 'editada' && s.revision !== 'revisada')).map((s) => s.id));
   const faltan: string[] = [];
   const secciones = (c.secciones ?? []).map((s): SeccionDoc => {
     if (!objetivo.has(s.id)) return s;
@@ -220,8 +222,12 @@ export function aplicarBorrador(c: Contenido, ctx: ContextoRedaccion, respuesta:
   return { contenido: { ...c, secciones }, avisos: faltan.length ? [`Sin texto de la IA: ${faltan.join(', ')}.`] : [] };
 }
 
-/** Secciones de análisis que todavía no marcó un analista como revisadas. */
+/** Secciones de análisis que todavía no marcó un analista como revisadas (misma regla que secciones_sin_revisar en 940). */
 export const sinRevisar = (c: Contenido | null | undefined) => (c?.secciones ?? []).filter((s) => s.ia && s.revision !== 'revisada');
+/** Un envío se puede aprobar si tiene documento y todo su análisis está revisado (misma regla que envio_revisado en 940). */
+export const listoParaAprobar = (c: Contenido | null | undefined) => !!c?.secciones?.length && !sinRevisar(c).length;
+/** Secciones que la IA puede volver a redactar sin pisar el trabajo del equipo. */
+export const porRedactar = (c: Contenido | null | undefined) => sinRevisar(c).filter((s) => s.revision !== 'editada').map((s) => s.id);
 
 // ---------- formato ----------
 function miles(n: number) { return n.toLocaleString('en-US'); }

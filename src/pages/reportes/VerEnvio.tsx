@@ -82,7 +82,7 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
   ];
   if (aprobo) facts.push(['Aprobado por', aprobo]);
   if (envio.extra?.nota) facts.push(['Nota', envio.extra.nota]);
-  const bloqueado = rev.abierto && (faltan.length > 0 || rev.sucias.size > 0 || !!rev.redactando);
+  const bloqueado = rev.abierto && (!conDoc || faltan.length > 0 || rev.sucias.size > 0 || !!rev.redactando);
   const accion = !puedeEditar ? null
     : envio.estado === 'En revisión' ? { t: faltan.length ? `Aprobar (faltan ${faltan.length})` : 'Aprobar', f: () => aprobar(envio) }
       : envio.estado === 'Borrador' ? { t: faltan.length ? `Poner en cola (faltan ${faltan.length})` : 'Poner en cola', f: () => aprobar(envio) }

@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Contenido } from '../src/lib/reportes/documento.js';
 import {
-  ESQUEMA, MAX_INTENTOS, SISTEMA, aplicarBorrador, calidad, lineaMetodo, mensajeUsuario, seccionesIa,
+  ESQUEMA, MAX_INTENTOS, SISTEMA, aplicarBorrador, calidad, lineaMetodo, mensajeUsuario, porRedactar, seccionesIa,
   type ContextoRedaccion, type MetodoSentimiento,
 } from '../src/lib/reportes/redaccion-nucleo.js';
 
@@ -50,7 +50,9 @@ export async function manejar(request: Request, dep: Dependencias): Promise<Resp
   if (!ROLES.includes(String(rol))) return json(403, { error: 'Solo Administración y Análisis pueden redactar reportes.' });
   if (!ABIERTOS.includes(envio.estado)) return json(409, { error: 'Este envío ya salió de revisión: no se vuelve a redactar.' });
   const contenido = envio.contenido as Contenido;
-  if (!seccionesIa(contenido, ids).length) return json(400, { error: 'Este envío no tiene secciones de análisis para redactar.' });
+  // Sin ids: solo lo que el equipo no ha tocado. Con ids: esas secciones, aunque ya estén editadas (el analista lo pidió).
+  const pedidas = ids ?? porRedactar(contenido);
+  if (!seccionesIa(contenido, pedidas).length) return json(400, { error: 'No hay secciones de análisis por redactar en este envío.' });
   const intentos = (contenido.redaccion?.intentos ?? 0) + 1;
   if (intentos > MAX_INTENTOS) return json(429, { error: `Este envío ya se redactó ${MAX_INTENTOS} veces. Escribe los cambios a mano.` });
   if (contenido.redaccion?.estado === 'pendiente' && contenido.redaccion.generado_en && Date.now() - Date.parse(contenido.redaccion.generado_en) < 120_000) {
@@ -64,10 +66,10 @@ export async function manejar(request: Request, dep: Dependencias): Promise<Resp
 
   let respuesta: unknown;
   try {
-    respuesta = await llamarModelo(dep.anthropic ?? new Anthropic({ timeout: 110_000, maxRetries: 1 }), mensajeUsuario(contenido, ctx, ids));
+    respuesta = await llamarModelo(dep.anthropic ?? new Anthropic({ timeout: 110_000, maxRetries: 1 }), mensajeUsuario(contenido, ctx, pedidas));
   } catch (e) {
     const motivo = describir(e);
-    await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'fallo', error: motivo, intentos } }));
+    await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'fallo', error: motivo, intentos, metodo: undefined } }));
     return json(502, { error: `La IA no pudo redactar: ${motivo}` });
   }
 

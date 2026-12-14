@@ -22,7 +22,7 @@ import type { Evento, Persona, Reporte, ReporteEnvio, ReportePlantilla } from '.
 import { Editor } from './reportes/Editor';
 import { VerEnvio } from './reportes/VerEnvio';
 import type { Contenido, SeccionCfg } from '../lib/reportes/documento';
-import { sinRevisar } from '../lib/reportes/redaccion-nucleo';
+import { listoParaAprobar, sinRevisar } from '../lib/reportes/redaccion-nucleo';
 import { COLA, aLas, descripcionDe, enDias, gmt, listasDe, momento, nombreDest, periodoEnvio, ponerEnCola, resumenDest } from './reportes/util';
 import './Reportes.css';
 
@@ -83,15 +83,17 @@ export default function Reportes() {
   const pausar = (r: Reporte) => correr(`pau-${r.id}`, () => db.cambiar('reportes', r.id, { estado: r.estado === 'Pausado' ? 'Activo' : 'Pausado' }),
     r.estado === 'Pausado' ? `"${r.nombre}" vuelve a estar activo.` : `"${r.nombre}" quedó en pausa.`);
   const aprobar = (e: ReporteEnvio) => correr(`apr-${e.id}`, async () => {
-    const faltan = sinRevisar(e.contenido as Contenido);
+    const c = e.contenido as Contenido;
+    if (!c?.secciones?.length) throw new Error('Este envío todavía no tiene documento. Ábrelo con "Revisar" para armarlo y revisar el análisis.');
+    const faltan = sinRevisar(c);
     if (faltan.length) throw new Error(`Falta revisar: ${faltan.map((s) => s.titulo).join(', ')}. Ábrelo con "Revisar".`);
     await db.cambiar('reporte_envios', e.id, { estado: 'Pendiente de envío', aprobado_por: persona?.id ?? null, extra: { ...e.extra, nota: 'Aprobado, en cola de envío' } });
   }, `Aprobado. ${COLA}`);
   const reenviar = (e: ReporteEnvio) => correr(`ree-${e.id}`, () => db.crear('reporte_envios', {
     campana_id: cid, reporte_id: e.reporte_id, titulo: `${e.titulo ?? 'Reporte'} · reenvío`, periodo_inicio: e.periodo_inicio, periodo_fin: e.periodo_fin,
-    estado: 'Pendiente de envío', destinatarios: e.estado === 'Entregado' ? e.destinatarios : Math.max(0, (e.destinatarios ?? 0) - (e.entregados ?? 0)), entregados: 0,
-    contenido: e.contenido, extra: { reenvio_de: e.id, nota: e.estado === 'Entregado' ? 'Reenvío a todos, en cola' : 'Reenvío a quienes no lo recibieron, en cola', origen: 'manual', pedido_por: persona?.id ?? null },
-  }), `Reenvío pendiente. ${COLA}`);
+    estado: 'En revisión', destinatarios: e.estado === 'Entregado' ? e.destinatarios : Math.max(0, (e.destinatarios ?? 0) - (e.entregados ?? 0)), entregados: 0,
+    contenido: e.contenido, extra: { reenvio_de: e.id, nota: e.estado === 'Entregado' ? 'Reenvío a todos, en revisión' : 'Reenvío a quienes no lo recibieron, en revisión', origen: 'manual', pedido_por: persona?.id ?? null },
+  }), 'Reenvío en revisión: apruébalo para ponerlo en cola.');
   const sacarDeCola = (e: ReporteEnvio) => correr(`sac-${e.id}`, () => db.cambiar('reporte_envios', e.id, { estado: 'Borrador', extra: { ...e.extra, nota: 'Sacado de la cola' } }), 'Quedó como borrador, fuera de la cola.');
 
   // ---------- editor y vista de un envío ----------
@@ -387,6 +389,7 @@ export default function Reportes() {
                       {enRevision.map((e) => {
                         const r = repDe(e.reporte_id);
                         const nombres = r ? (r.destinatarios as Array<{ lista?: string; persona_id?: string }>).map((d) => (d.lista ? `la lista "${listas.find((l) => l.id === d.lista)?.nombre ?? d.lista}"` : nombreDest(d, listas, personas.datos).nombre)) : [];
+                        const listo = listoParaAprobar(e.contenido as Contenido);
                         const faltan = sinRevisar(e.contenido as Contenido).length;
                         const para = nombres.length ? (nombres.length > 1 ? `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}` : nombres[0]) : null;
                         return (
@@ -400,12 +403,12 @@ export default function Reportes() {
                                 </span>
                               </div>
                               <span className="rep-cell-sub">
-                                {[faltan ? `${faltan} ${faltan === 1 ? 'sección de análisis por revisar' : 'secciones de análisis por revisar'}.` : 'Análisis revisado.', para ? `Para ${para}, ${e.destinatarios ?? 0} ${e.destinatarios === 1 ? 'contacto' : 'contactos'}.` : null, e.extra?.cierra_en ? `Se cierra ${aLas(e.extra.cierra_en, hoy, zona)}.` : null, e.extra?.nota ?? null].filter(Boolean).join(' ')}
+                                {[!e.contenido?.secciones?.length ? 'Sin documento todavía: se arma y la IA lo redacta al abrirlo.' : faltan ? `${faltan} ${faltan === 1 ? 'sección de análisis por revisar' : 'secciones de análisis por revisar'}.` : 'Análisis revisado.', para ? `Para ${para}, ${e.destinatarios ?? 0} ${e.destinatarios === 1 ? 'contacto' : 'contactos'}.` : null, e.extra?.cierra_en ? `Se cierra ${aLas(e.extra.cierra_en, hoy, zona)}.` : null, e.extra?.nota ?? null].filter(Boolean).join(' ')}
                               </span>
                             </div>
                             <div className="rep-list-acts">
                               <Button variant="secondary" size="sm" label="Revisar" onClick={() => ir({ envio: e.id })} />
-                              {puedeEditar && !faltan ? (
+                              {puedeEditar && listo ? (
                                 <span className="wana-primary-btn">
                                   <Button variant="primary" size="sm" label="Aprobar" isDisabled={!!ocupado} onClick={() => aprobar(e)} />
                                 </span>
@@ -529,7 +532,7 @@ export default function Reportes() {
                       <tbody>
                         {hist.map((e) => {
                           const conDoc = !!e.contenido?.secciones?.length;
-                          const pendiente = (e.estado === 'En revisión' || e.estado === 'Borrador') && sinRevisar(e.contenido as Contenido).length > 0;
+                          const pendiente = (e.estado === 'En revisión' || e.estado === 'Borrador') && !listoParaAprobar(e.contenido as Contenido);
                           const accion = pendiente ? ['Revisar', () => ir({ envio: e.id })] as const
                             : e.estado === 'En revisión' ? ['Aprobar', () => aprobar(e)] as const
                             : e.estado === 'Borrador' ? ['Enviar', () => aprobar(e)] as const

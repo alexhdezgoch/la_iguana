@@ -6,6 +6,7 @@ import { avisar, db } from '../../lib/db';
 import type { ReporteEnvio } from '../../lib/tipos';
 import type { Contenido, PuntoDoc, SeccionDoc } from '../../lib/reportes/documento';
 import { faltaRedactar, redactarEnvio } from '../../lib/reportes/redaccion';
+import { PUNTOS_SECCION, porRedactar } from '../../lib/reportes/redaccion-nucleo';
 
 const ETIQ_REV: Record<string, [string, string]> = {
   ia: ['Borrador IA', 'warn'], editada: ['Editada, sin revisar', 'warn'], revisada: ['Revisada', 'live'],
@@ -98,7 +99,7 @@ export function PanelRevision({ r, editable }: { r: ReturnType<typeof useRevisio
       {red?.estado === 'fallo' ? <p className="rep-note" role="alert">La IA no pudo redactar: {red.error}</p> : null}
       {r.error ? <p className="rep-note" role="alert">{r.error}</p> : null}
       {red?.avisos?.length ? <ul className="rep-avisos">{red.avisos.map((a, i) => <li key={i}>{a}</li>)}</ul> : null}
-      {editable && red?.estado === 'fallo' ? <Button variant="secondary" size="sm" label="Intentar de nuevo" isDisabled={!!r.redactando} onClick={() => r.redactar()} /> : null}
+      {editable && red?.estado === 'fallo' && porRedactar(r.local).length ? <Button variant="secondary" size="sm" label="Intentar de nuevo" isDisabled={!!r.redactando} onClick={() => r.redactar(porRedactar(r.local))} /> : null}
       {ia.map((s) => <SeccionRevision key={s.id} s={s} r={r} editable={editable} />)}
     </div>
   );
@@ -108,7 +109,7 @@ function SeccionRevision({ s, r, editable }: { s: SeccionDoc; r: ReturnType<type
   const [rev, tonoRev] = ETIQ_REV[s.revision ?? ''] ?? ['Sin redactar', 'watch'];
   const conf = s.confianza ? ETIQ_CONF[s.confianza] : null;
   const sucia = r.sucias.has(s.id);
-  const conPuntos = s.id === 'reco' || !!s.puntos?.length;
+  const conPuntos = PUNTOS_SECCION.has(s.id) || !!s.puntos?.length;
   const puntos = s.puntos ?? [];
   const cambiarPunto = (i: number, c: Partial<PuntoDoc>) => r.cambiarSeccion(s.id, { puntos: puntos.map((p, j) => (j === i ? { ...p, ...c } : p)) });
   const vacia = !s.texto?.trim() && !puntos.some((p) => p.texto.trim());
