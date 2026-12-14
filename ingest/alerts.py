@@ -204,35 +204,6 @@ def _measure_metric(
     return None, "", []
 
 
-MIN_MENCIONES_CAIDA = 20  # por semana; con menos, una caída de "puntos" es ruido
-
-
-def _es_caida_de_neto(rule: dict[str, Any], condicion: dict[str, Any], metrica: str) -> bool:
-    """Reglas tipo "Sentimiento neto baja 5 puntos en 7 días": miden el cambio, no el valor."""
-    if metrica != "neto":
-        return False
-    texto = fold(f"{rule.get('tipo') or ''} {condicion.get('texto') or ''}")
-    return "baja" in texto or "cae" in texto or "caida" in texto
-
-
-def _caida_de_neto(series: list[dict[str, Any]], dias: int = 7) -> tuple[float | None, str, list[int]]:
-    """Puntos que bajó el neto: semana anterior menos la última. None si alguna semana tiene poca base."""
-    def neto(rows: list[dict[str, Any]]) -> float | None:
-        total = sum(int(r.get("menciones") or 0) for r in rows)
-        if total < MIN_MENCIONES_CAIDA:
-            return None
-        fav = sum(int(r.get("favorable") or 0) for r in rows)
-        desf = sum(int(r.get("desfavorable") or 0) for r in rows)
-        return (fav - desf) * 100.0 / total
-
-    ultima, previa = series[-dias:], series[-2 * dias : -dias]
-    ahora, antes = neto(ultima), neto(previa)
-    if ahora is None or antes is None:
-        return None, "", []
-    caida = antes - ahora
-    return caida, f"bajó {caida:.0f} puntos (de {antes:+.0f} a {ahora:+.0f})", [int(round(antes)), int(round(ahora))]
-
-
 def _format_threshold(metrica: str, operador: str, umbral: float, condicion: dict[str, Any]) -> str:
     unidad = str(condicion.get("unidad") or "").strip()
     num_str = f"{int(umbral)}" if float(umbral).is_integer() else f"{umbral:.1f}"
@@ -275,6 +246,35 @@ def _build_alert_copy(
         f"en {ventana.lower()}, cumpliendo la condición {operador} {umbral:g} ({umbral_label})."
     )
     return tipo, texto, explicacion
+
+
+MIN_MENCIONES_CAIDA = 20  # por semana; con menos, una caída de "puntos" es ruido
+
+
+def _es_caida_de_neto(rule: dict[str, Any], condicion: dict[str, Any], metrica: str) -> bool:
+    """Reglas tipo "Sentimiento neto baja 5 puntos en 7 días": miden el cambio, no el valor."""
+    if metrica != "neto":
+        return False
+    texto = fold(f"{rule.get('tipo') or ''} {condicion.get('texto') or ''}")
+    return "baja" in texto or "cae" in texto or "caida" in texto
+
+
+def _caida_de_neto(series: list[dict[str, Any]], dias: int = 7) -> tuple[float | None, str, list[int]]:
+    """Puntos que bajó el neto: semana anterior menos la última. None si alguna semana tiene poca base."""
+    def neto(rows: list[dict[str, Any]]) -> float | None:
+        total = sum(int(r.get("menciones") or 0) for r in rows)
+        if total < MIN_MENCIONES_CAIDA:
+            return None
+        fav = sum(int(r.get("favorable") or 0) for r in rows)
+        desf = sum(int(r.get("desfavorable") or 0) for r in rows)
+        return (fav - desf) * 100.0 / total
+
+    ultima, previa = series[-dias:], series[-2 * dias : -dias]
+    ahora, antes = neto(ultima), neto(previa)
+    if ahora is None or antes is None:
+        return None, "", []
+    caida = antes - ahora
+    return caida, f"bajó {caida:.0f} puntos (de {antes:+.0f} a {ahora:+.0f})", [int(round(antes)), int(round(ahora))]
 
 
 def evaluate_alert_rules(
