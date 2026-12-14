@@ -268,7 +268,7 @@ def evaluate_alert_rules(
     existing_alerts = sb.select(
         "alertas",
         {"campana_id": f"eq.{ctx.campana_id}", "estado": f"in.({open_states})"},
-        select="id,regla_id,figura_id,disparos",
+        select="id,regla_id,figura_id,disparos,estado,detalle",
     )
 
     metricas_by_figura = _select_latest_metrics(metricas_rows)
@@ -283,6 +283,7 @@ def evaluate_alert_rules(
     triggered_alerts: list[dict[str, Any]] = []
     skipped_duplicates = 0
     inserted_count = 0
+    auto_resolved = 0
 
     for rule in rules:
         rule_id = rule.get("id")
@@ -319,20 +320,55 @@ def evaluate_alert_rules(
                 metricas_by_figura.get(fid),
                 series_by_figura.get(fid, []),
             )
-            if value is None or not comparator(value, umbral):
-                continue
-
             dedup_key = (rule_id, fid)
             open_alert = open_by_key.get(dedup_key)
+
+            if value is None:
+                continue
+            if not comparator(value, umbral):
+                # The condition stopped holding: an untouched automatic alert closes itself, so the
+                # next crossing opens a fresh alert instead of folding forever into a stale one
+                # (Dec 10-14: every rule had an open alert, so no new alert appeared for days).
+                if open_alert is not None and open_alert.get("estado") == "Nueva" and open_alert.get("id"):
+                    if not dry_run:
+                        sb.update(
+                            "alertas",
+                            {"id": f"eq.{open_alert['id']}", "estado": "eq.Nueva"},
+                            {
+                                "estado": "Resuelta",
+                                "resuelta_en": now_iso,
+                                "motivo_cierre": f"Se cerró sola: la condición dejó de cumplirse ({valor_label}).",
+                            },
+                        )
+                        sb.insert(
+                            "alerta_actividad",
+                            {
+                                "campana_id": ctx.campana_id,
+                                "alerta_id": open_alert["id"],
+                                "texto": f"Se cerró sola: {valor_label} ya no cumple la regla.",
+                                "creada_en": now_iso,
+                            },
+                            returning=False,
+                        )
+                    open_by_key.pop(dedup_key, None)
+                    auto_resolved += 1
+                continue
+
             if open_alert is not None:
                 skipped_duplicates += 1
                 rule_triggers += 1
                 if not dry_run and open_alert.get("id"):
                     open_alert["disparos"] = int(open_alert.get("disparos") or 1) + 1
+                    detalle = dict(open_alert.get("detalle") or {})
+                    detalle["ultimo_disparo"] = now_iso
+                    detalle["valor_numerico"] = round(value, 2)
+                    if chart_series:
+                        detalle.setdefault("grafica", {})["serie"] = chart_series
+                    open_alert["detalle"] = detalle
                     sb.update(
                         "alertas",
                         {"id": f"eq.{open_alert['id']}"},
-                        {"disparos": open_alert["disparos"], "valor": valor_label},
+                        {"disparos": open_alert["disparos"], "valor": valor_label, "detalle": detalle},
                     )
                 continue
 
@@ -412,6 +448,7 @@ def evaluate_alert_rules(
         "triggered": len(triggered_alerts),
         "inserted": inserted_count,
         "skipped_duplicates": skipped_duplicates,
+        "auto_resolved": auto_resolved,
         "alerts": triggered_alerts,
     }
 
@@ -668,5 +705,20 @@ if __name__ == "__main__":
     assert r_neg["ultimo_disparo"] is not None
     r_riesgo = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-riesgo")
     assert r_riesgo["disparos_30d"] == 3  # existing-1 now at 3; the 40-day-old closed alert is out
+
+    # The rival's risk drops below the threshold: the untouched "Nueva" alert for r-neto closes
+    # itself, while existing-1 ("En revisión", a person took it) stays open.
+    rival = next(m for m in mock_sb.tables["figura_metricas"] if m["figura_id"] == "fig-rival")
+    rival_prev = dict(rival)
+    rival.update({"riesgo": 50, "neto": 5, "desfavorable": 20})
+    res3 = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res3["auto_resolved"] == 2, res3  # r-neto and r-neg on the rival
+    assert existing["estado"] == "En revisión"
+    cerradas = [a for a in mock_sb.tables["alertas"] if a.get("motivo_cierre", "").startswith("Se cerró sola")]
+    assert len(cerradas) == 2 and all(a["estado"] == "Resuelta" for a in cerradas)
+    # It crosses again: a fresh alert, not a fold into the closed one.
+    rival.update(rival_prev)
+    res4 = evaluate_alert_rules(mock_sb, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res4["inserted"] == 2, res4
 
     print("alerts.py self-test OK:", {k: v for k, v in res.items() if k != "alerts"})
