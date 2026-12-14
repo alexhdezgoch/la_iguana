@@ -19,7 +19,7 @@ import urllib.request
 
 URL = os.environ["SUPABASE_URL"].rstrip("/")
 KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
-RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "supabase", "seed")
+RAIZ = os.environ.get("SEMILLA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "supabase", "seed")
 TABLAS_ORG = {"organizaciones", "personas", "figuras", "borradores"}
 
 
