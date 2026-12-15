@@ -2,9 +2,9 @@ name: La Iguana Scheduled Ingest
 
 on:
   schedule:
-    # Every 6 hours at :17 (00:17, 06:17, 12:17, 18:17 UTC). Not minute 0: GitHub queues every
-    # repo's top-of-the-hour schedules at once, and under that load it delays them by hours or
-    # drops them. With "0 */6" this repo got ~1.5 runs a day instead of 4 (Dec 10-14).
+    # Backup only. GitHub's scheduler is best-effort: with "0 */6" this repo got ~1.5 runs a day
+    # (Dec 10-14) and with "17 */6" it got 1 in 25 hours (Dec 14-15). The real clock is pg_cron in
+    # Supabase (supabase/migrations/950_disparar_ingesta.sql), which calls workflow_dispatch.
     - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
@@ -36,6 +36,10 @@ on:
         description: "Use Claude for sentiment and Narrativas naming"
         type: boolean
         default: true
+      trigger:
+        description: "Recorded in pipeline_runs: 'manual', or 'schedule' when pg_cron dispatches"
+        required: false
+        default: "manual"
 
 concurrency:
   # One group for every run: a manual run and the cron must never write menciones at the same time.
@@ -98,5 +102,5 @@ jobs:
             --hours "$HOURS" \
             --max-items 0 \
             --max-spend "$MAX_SPEND" \
-            --trigger "${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}" \
+            --trigger "${{ github.event_name == 'schedule' && 'schedule' || github.event.inputs.trigger == 'schedule' && 'schedule' || 'manual' }}" \
             $FLAGS
