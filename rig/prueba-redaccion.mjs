@@ -30,6 +30,8 @@ espera('porcentaje con coma decimal y redondeo', N.cifrasSinRespaldo({ texto: 'P
 espera('cifra inventada se detecta', N.cifrasSinRespaldo({ texto: 'Subió a 18,000 menciones.', puntos: [] }, conocidos).join() === '18,000');
 espera('cifra inventada en un punto se detecta', N.cifrasSinRespaldo({ texto: '', puntos: [{ texto: 'x', por_que: 'creció 47%', que_hacer: '' }] }, conocidos).join() === '47%');
 espera('conteos pequeños en prosa se aceptan', N.cifrasSinRespaldo({ texto: 'Hay 3 narrativas en contra.', puntos: [] }, conocidos).length === 0);
+espera('redondeo en palabras de cifras grandes se acepta', N.cifrasSinRespaldo({ texto: 'Unas 15 mil menciones.', puntos: [] }, conocidos).length === 0);
+espera('el sistema pide prosa con pocas cifras', N.SISTEMA.includes('una por frase como máximo'));
 const ctxViejo = { campana: 'C', figura_propia: null, hoy: '2026-12-14', zona: 'America/Caracas', datos_hasta: null, ultima_ingesta: '2026-12-09T12:00:00Z', metodo: { total: 100, ia: 50, palabras_clave: 10, manual: 0, sin_registro: 40, desde: null } };
 const cal = N.calidad(ctxViejo, Date.parse('2026-12-14T18:00:00Z'));
 espera('datos viejos bajan la confianza y avisan la fecha', cal.tope === 'baja' && cal.avisos.some((a) => a.includes('9 dic')), JSON.stringify(cal));
@@ -98,6 +100,18 @@ const r4 = await pedir('analista@rig.test', { envio_id: 'prueba-ia-2' });
 espera('no se redacta un envío ya entregado', r4.status === 409, JSON.stringify(r4));
 const r5 = await manejar(new Request('http://x/api/redactar', { method: 'POST', body: '{"envio_id":"prueba-ia-1"}' }), { anthropic: doble, supabaseUrl: URL_API, supabaseAnon: ANON });
 espera('sin sesión, 401', r5.status === 401);
+
+// Qué se dijo de cada figura: la función carga el material de cada figura seguida y lo pasa como datos.
+await pool.query(`insert into reporte_envios (id, campana_id, reporte_id, estado, contenido) values ('prueba-ia-3', 'presidenciales', 'pres-rep-diario', 'En revisión', $1::jsonb)`,
+  [JSON.stringify({ tipo_doc: 'A la medida', titulo: 'x', secciones: [{ id: 'figuras', titulo: 'Qué se dijo de cada figura', ia: true, vacio: 'x' }] })]);
+respuesta.secciones = [{ id: 'figuras', texto: 'Figura A. Se habló de su gira.\n\nFigura B. Sin menciones en la ventana.', puntos: [], confianza: 'media', motivo_confianza: 'Pocas publicaciones.' }];
+const r6 = await pedir('analista@rig.test', { envio_id: 'prueba-ia-3' });
+const datos6 = JSON.parse(((recibido?.messages?.[0]?.content ?? '').split('<datos>')[1] ?? '').split('</datos>')[0] || '{}');
+const figs6 = datos6.figuras_seguidas?.figuras ?? [];
+espera('figuras: el modelo recibe cada figura seguida con su ventana', r6.status === 200 && figs6.length > 0 && datos6.figuras_seguidas.ventana === 'últimos 30 días' && figs6.every((f) => Array.isArray(f.publicaciones_destacadas) && Array.isArray(f.narrativas)), JSON.stringify({ st: r6.status, c: r6.cuerpo, f: figs6[0] }));
+espera('figuras: nunca se nombra una cuenta personal', figs6.every((f) => f.publicaciones_destacadas.every((m) => m.quien !== 'Cuenta pública')));
+const f6 = (await pool.query(`select contenido from reporte_envios where id = 'prueba-ia-3'`)).rows[0].contenido.secciones[0];
+espera('figuras: borrador guardado con párrafos', f6.revision === 'ia' && f6.texto.includes('\n\n'), JSON.stringify(f6));
 
 await pool.query(`delete from reporte_envios where id like 'prueba-ia-%'`);
 await pool.end();

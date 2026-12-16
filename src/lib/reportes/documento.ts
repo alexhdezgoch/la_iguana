@@ -42,27 +42,43 @@ export const FRECUENCIAS = ['Diario', 'Semanal', 'Por evento', 'Una vez'] as con
 export const FORMATOS_DEST = ['Correo con PDF', 'Enlace con acceso', 'WhatsApp resumen'] as const;
 export const DIAS_SEMANA = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
 
+/** Sección de análisis por figura: la IA cuenta qué se dijo de cada figura seguida en la ventana del reporte. */
+const FIGURAS: SeccionCfg = { id: 'figuras', titulo: 'Qué se dijo de cada figura', ia: true };
+
 /** Secciones disponibles por tipo, para reportes nuevos sin plantilla. */
 export const SECCIONES_TIPO: Record<string, SeccionCfg[]> = {
   'Corte diario': [
     { id: 'esencial', titulo: 'Lo esencial', ia: true }, { id: 'cifras', titulo: 'Cifras del día' },
-    { id: 'alertas', titulo: 'Alertas abiertas' }, { id: 'narr', titulo: 'Narrativas en movimiento' }, { id: 'medios', titulo: 'Medios' },
+    { id: 'alertas', titulo: 'Alertas abiertas' }, { id: 'narr', titulo: 'Narrativas en movimiento' }, FIGURAS, { id: 'medios', titulo: 'Medios' },
     { id: 'rivales', titulo: 'Rivales' }, { id: 'agenda', titulo: 'Agenda de hoy y próximos eventos' }, { id: 'reco', titulo: 'Recomendación', ia: true },
   ],
   'Semanal de narrativas': [
-    { id: 'resumen', titulo: 'Resumen ejecutivo', ia: true }, { id: 'narr', titulo: 'Narrativas' }, { id: 'temas', titulo: 'Temas' },
+    { id: 'resumen', titulo: 'Resumen ejecutivo', ia: true }, { id: 'narr', titulo: 'Narrativas' }, FIGURAS, { id: 'temas', titulo: 'Temas' },
     { id: 'part', titulo: 'Participación por figura' }, { id: 'vigilar', titulo: 'Para vigilar' },
   ],
   'Post-evento': [
     { id: 'balance', titulo: 'Balance', ia: true }, { id: 'cifras', titulo: 'Cifras del evento' }, { id: 'curva', titulo: 'Antes, durante y después' },
-    { id: 'gano', titulo: 'Quién ganó la conversación' }, { id: 'mensajes', titulo: 'Mensajes clave' }, { id: 'medios', titulo: 'Cobertura en medios' },
+    { id: 'gano', titulo: 'Quién ganó la conversación' }, FIGURAS, { id: 'mensajes', titulo: 'Mensajes clave' }, { id: 'medios', titulo: 'Cobertura en medios' },
     { id: 'rivales', titulo: 'Reacciones de rivales' }, { id: 'aprend', titulo: 'Aprendizajes' },
   ],
   'A la medida': [
-    { id: 'resumen', titulo: 'Resumen', ia: true }, { id: 'cifras', titulo: 'Cifras del periodo' }, { id: 'part', titulo: 'Participación por figura' },
+    { id: 'resumen', titulo: 'Resumen', ia: true }, { id: 'cifras', titulo: 'Cifras del periodo' }, { id: 'part', titulo: 'Participación por figura' }, FIGURAS,
     { id: 'temas', titulo: 'Temas' }, { id: 'narr', titulo: 'Narrativas' }, { id: 'alertas', titulo: 'Alertas abiertas' }, { id: 'agenda', titulo: 'Próximos eventos' },
   ],
 };
+/** Reportes guardados antes de que existiera una sección: se agrega donde va en el tipo. Si el equipo la apagó, sigue apagada. */
+export function completarSecciones(tipo: string, secciones: SeccionCfg[] | null | undefined): SeccionCfg[] {
+  const base = SECCIONES_TIPO[tipo] ?? SECCIONES_TIPO['A la medida'];
+  const l = [...(secciones ?? base)];
+  if (!secciones) return l;
+  if (!l.some((s) => s.id === FIGURAS.id) && base.some((s) => s.id === FIGURAS.id)) {
+    const previa = base[base.findIndex((s) => s.id === FIGURAS.id) - 1]?.id;
+    const i = l.findIndex((s) => s.id === previa);
+    l.splice(i >= 0 ? i + 1 : l.length, 0, { ...FIGURAS });
+  }
+  return l;
+}
+
 /** Sección de texto de análisis por defecto de cada tipo. */
 export const ANALISIS_TIPO: Record<string, string> = { 'Corte diario': 'reco', 'Semanal de narrativas': 'resumen', 'Post-evento': 'balance', 'A la medida': 'resumen' };
 

@@ -125,7 +125,7 @@ function SeccionRevision({ s, r, editable }: { s: SeccionDoc; r: ReturnType<type
       {s.avisos?.length ? <ul className="rep-avisos">{s.avisos.map((a, i) => <li key={i}>{a}</li>)}</ul> : null}
       {r.redactando === s.id ? <p className="rep-note" role="status">Redactando de nuevo…</p> : null}
       {!conPuntos || s.texto ? (
-        <textarea className="ta" rows={5} aria-label={`Texto de ${s.titulo}`} value={s.texto ?? ''} disabled={!editable || ocupado}
+        <textarea className="ta" rows={s.id === 'figuras' ? 12 : 5} aria-label={`Texto de ${s.titulo}`} value={s.texto ?? ''} disabled={!editable || ocupado}
           placeholder="La IA no escribió esta sección. Escríbela o apágala en el reporte." onChange={(e) => r.cambiarSeccion(s.id, { texto: e.target.value })} />
       ) : null}
       {conPuntos ? puntos.map((p, i) => (

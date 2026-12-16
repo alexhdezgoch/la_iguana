@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { Contenido } from '../src/lib/reportes/documento.js';
 import {
   ESQUEMA, MAX_INTENTOS, SISTEMA, aplicarBorrador, calidad, lineaMetodo, mensajeUsuario, porRedactar, seccionesIa,
-  type ContextoRedaccion, type MetodoSentimiento,
+  type ContextoRedaccion, type MaterialFigura, type MetodoSentimiento,
 } from '../src/lib/reportes/redaccion-nucleo.js';
 
 const MODELO = process.env.ANTHROPIC_REPORTES_MODEL || 'claude-opus-5-5';
@@ -72,7 +72,8 @@ export async function manejar(request: Request, dep: Dependencias): Promise<Resp
     return json(409, { error: 'Ya se está redactando este envío. Espera un momento.' });
   }
 
-  const ctx = await contexto(sb, envio.campana_id);
+  const conFiguras = seccionesIa(contenido, pedidas).some((s) => s.id === 'figuras');
+  const ctx = await contexto(sb, envio.campana_id, conFiguras ? contenido.tipo_doc ?? '' : null);
   if (!ctx) return json(404, { error: 'Campaña no encontrada.' });
   const inicio = new Date().toISOString();
   await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'pendiente', generado_en: inicio, intentos, error: undefined } }));
@@ -148,7 +149,42 @@ async function contar(sb: SupabaseClient, campana: string, desde: string | null,
   return count ?? 0;
 }
 
-async function contexto(sb: SupabaseClient, campanaId: string): Promise<ContextoRedaccion | null> {
+/** Ventana de "qué se dijo de cada figura" según el tipo de reporte, en horas. */
+const VENTANA_HORAS: Record<string, number> = { 'Corte diario': 24, 'Semanal de narrativas': 24 * 7, 'Reporte post-evento': 72 };
+const ETIQUETA_VENTANA: Record<number, string> = { 24: 'últimas 24 horas', 168: 'últimos 7 días', 72: 'últimas 72 horas', 720: 'últimos 30 días' };
+const PUBLICAS = new Set(['Cuenta pública', 'Cuenta personal']);
+
+/** Lo que se dijo de cada figura seguida en la ventana: sus publicaciones de más impacto y sus narrativas. */
+async function materialFiguras(sb: SupabaseClient, campanaId: string, tipo: string): Promise<{ figuras: MaterialFigura[]; ventana: string }> {
+  const horas = VENTANA_HORAS[tipo] ?? 720;
+  const desde = new Date(Date.now() - horas * 3600_000).toISOString();
+  const { data: figs, error } = await sb.from('v_figuras_campana').select('figura_id,nombre,relacion,favorable,desfavorable')
+    .eq('campana_id', campanaId).order('participacion', { ascending: false, nullsFirst: false }).order('orden').limit(10);
+  if (error) throw new Error(error.message);
+  const figuras = await Promise.all((figs ?? []).map(async (f): Promise<MaterialFigura> => {
+    const [n, top, narr] = await Promise.all([
+      contar(sb, campanaId, desde, (q) => q.eq('figura_id', f.figura_id)),
+      sb.from('menciones').select('titulo,resumen,canal,fuente,sentimiento,sentimiento_manual')
+        .eq('campana_id', campanaId).eq('figura_id', f.figura_id).neq('estado', 'Descartada').gte('publicada_en', desde)
+        .order('impacto', { ascending: false, nullsFirst: false }).limit(6),
+      sb.from('narrativas').select('nombre,direccion,tendencia').eq('campana_id', campanaId).eq('figura_id', f.figura_id)
+        .order('menciones', { ascending: false }).limit(3),
+    ]);
+    return {
+      nombre: f.nombre, relacion: f.relacion, menciones_en_la_ventana: n,
+      tono_del_periodo: { favorable: f.favorable ?? null, desfavorable: f.desfavorable ?? null },
+      narrativas: (narr.data ?? []).map((x) => ({ nombre: x.nombre, direccion: x.direccion, tendencia: x.tendencia ?? null })),
+      publicaciones_destacadas: (top.data ?? []).map((m) => ({
+        texto: String(m.titulo ?? m.resumen ?? '').replace(/\s+/g, ' ').slice(0, 300),
+        canal: m.canal, quien: !m.fuente || PUBLICAS.has(m.fuente) ? 'Cuenta personal' : m.fuente,
+        sentimiento: m.sentimiento_manual ?? m.sentimiento ?? null,
+      })).filter((m) => m.texto),
+    };
+  }));
+  return { figuras, ventana: ETIQUETA_VENTANA[horas] ?? `últimas ${horas} horas` };
+}
+
+async function contexto(sb: SupabaseClient, campanaId: string, tipoFiguras: string | null): Promise<ContextoRedaccion | null> {
   const { data: c } = await sb.from('campanas').select('id,nombre,titulo_largo,zona_horaria,periodo_inicio,figura_propia_id').eq('id', campanaId).maybeSingle();
   if (!c) return null;
   const desde: string | null = c.periodo_inicio ?? null;
@@ -163,13 +199,15 @@ async function contexto(sb: SupabaseClient, campanaId: string): Promise<Contexto
     const { data } = await sb.from('menciones').select(col).eq('campana_id', campanaId).not(col, 'is', null).order(col, { ascending: false }).limit(1);
     return ((data?.[0] as Record<string, string> | undefined)?.[col]) ?? null;
   };
-  const [datosHasta, ultimaIngesta, figura] = await Promise.all([
+  const [datosHasta, ultimaIngesta, figura, material] = await Promise.all([
     ultima('publicada_en'), ultima('creada_en'),
     c.figura_propia_id ? sb.from('figuras').select('nombre').eq('id', c.figura_propia_id).maybeSingle().then((r) => (r.data?.nombre as string | undefined) ?? null) : Promise.resolve(null),
+    tipoFiguras != null ? materialFiguras(sb, campanaId, tipoFiguras) : Promise.resolve(null),
   ]);
   const zona = c.zona_horaria || 'America/Caracas';
   return {
     campana: c.titulo_largo ?? c.nombre, figura_propia: figura, hoy: new Date().toLocaleDateString('en-CA', { timeZone: zona }), zona,
     metodo, datos_hasta: datosHasta, ultima_ingesta: ultimaIngesta,
+    ...(material ? { figuras: material.figuras, ventana: material.ventana } : {}),
   };
 }

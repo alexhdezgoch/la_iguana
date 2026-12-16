@@ -50,7 +50,7 @@ while (await pagina.getByRole('button', { name: 'Marcar revisada' }).count()) {
   await pagina.getByRole('button', { name: 'Marcar revisada' }).first().click();
   await pagina.waitForTimeout(400);
 }
-await pagina.waitForSelector('text=2 de 2 revisadas', { timeout: 5000 });
+await pagina.waitForSelector('text=3 de 3 revisadas', { timeout: 5000 });
 const libre = !(await aprobar.isDisabled());
 await pagina.screenshot({ path: 'rig/.run/rev-3-revisado.png', fullPage: true });
 await aprobar.click();

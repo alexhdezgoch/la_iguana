@@ -2,7 +2,7 @@
 import { db } from '../../lib/db';
 import { diaEn, diasEntre, fecha, horaEn } from '../../lib/formato';
 import type { Campana, Json, Persona, Reporte, ReporteEnvio } from '../../lib/tipos';
-import { DIAS_SEMANA, cargarDatos, construir, type Contenido, type SeccionCfg } from '../../lib/reportes/documento';
+import { DIAS_SEMANA, cargarDatos, completarSecciones, construir, type Contenido, type SeccionCfg } from '../../lib/reportes/documento';
 export { marcaDe, pieDe } from '../../lib/reportes/marca';
 
 export const ESTADO_ENVIO: Record<string, string> = {
@@ -158,5 +158,5 @@ export async function armarDocumento(r: Reporte, o: { campana: Campana; hoy: str
 }
 async function armar(r: Reporte, o: { campana: Campana; hoy: string }) {
   const datos = await cargarDatos(o.campana, o.hoy, { eventoId: r.evento_id, conEvento: r.tipo === 'Post-evento' });
-  return { datos, contenido: construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: r.secciones as SeccionCfg[], marca: r.extra?.marca }) };
+  return { datos, contenido: construir(datos, { tipo: r.tipo, nombre: r.nombre, secciones: completarSecciones(r.tipo, r.secciones as SeccionCfg[]), marca: r.extra?.marca }) };
 }

@@ -14,7 +14,7 @@ import { fecha, rango } from '../../lib/formato';
 import type { Evento, Persona, Reporte, ReportePlantilla } from '../../lib/tipos';
 import { Documento, imprimir, paginas } from '../../lib/reportes/DocumentoVista';
 import {
-  DIAS_SEMANA, FORMATOS_DEST, FRECUENCIAS, SECCIONES_TIPO, TABLAS_DOC, TIPOS_REPORTE,
+  DIAS_SEMANA, FORMATOS_DEST, completarSecciones, FRECUENCIAS, SECCIONES_TIPO, TABLAS_DOC, TIPOS_REPORTE,
   cargarDatos, construir, eventoPorDefecto, type SeccionCfg,
 } from '../../lib/reportes/documento';
 import { contarDest, listasDe, marcaDe, nombreDest, pieDe, proximoEnvio, textoProgramacion, type Destinatario } from './util';
@@ -34,14 +34,14 @@ const ETIQ_TIPO: Record<string, string> = { 'Corte diario': 'Diario', 'Semanal d
 
 function seccionesBase(tipo: string, plantillas: ReportePlantilla[]): SeccionCfg[] {
   const p = plantillas.find((x) => x.tipo === tipo && x.etiqueta === 'Base') ?? null;
-  const l = (p?.secciones as SeccionCfg[] | undefined) ?? SECCIONES_TIPO[tipo] ?? SECCIONES_TIPO['A la medida'];
+  const l = completarSecciones(tipo, p?.secciones as SeccionCfg[] | undefined);
   return l.map((s) => ({ id: s.id, titulo: s.titulo, ia: !!s.ia, activa: true }));
 }
 function inicial(r: Reporte | null, p: ReportePlantilla | null, plantillas: ReportePlantilla[]): Form {
   if (r) {
     return {
       nombre: r.nombre, tipo: r.tipo, frecuencia: r.frecuencia ?? 'Una vez', hora: r.hora ?? '', dia: r.extra?.dia ?? 'lunes',
-      destinatarios: (r.destinatarios as Destinatario[]) ?? [], secciones: (r.secciones as SeccionCfg[]).map((s) => ({ ...s, activa: s.activa !== false })),
+      destinatarios: (r.destinatarios as Destinatario[]) ?? [], secciones: completarSecciones(r.tipo, r.secciones as SeccionCfg[]).map((s) => ({ ...s, activa: s.activa !== false })),
       marca: r.extra?.marca === 'Cliente' ? 'Cliente' : 'Consultora', confidencial: r.extra?.confidencial !== false, evento_id: r.evento_id,
     };
   }
@@ -49,7 +49,7 @@ function inicial(r: Reporte | null, p: ReportePlantilla | null, plantillas: Repo
   const prog = PROGRAMA[tipo] ?? PROGRAMA['A la medida'];
   return {
     nombre: p?.nombre ?? 'Reporte sin título', tipo, ...prog, destinatarios: [],
-    secciones: p ? (p.secciones as SeccionCfg[]).map((s) => ({ id: s.id, titulo: s.titulo, ia: !!s.ia, activa: true })) : seccionesBase(tipo, plantillas),
+    secciones: p ? completarSecciones(p.tipo, p.secciones as SeccionCfg[]).map((s) => ({ id: s.id, titulo: s.titulo, ia: !!s.ia, activa: true })) : seccionesBase(tipo, plantillas),
     marca: p?.marca ?? 'Consultora', confidencial: true, evento_id: null,
   };
 }
