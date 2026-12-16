@@ -57,10 +57,10 @@ function inicial(r: Reporte | null, p: ReportePlantilla | null, plantillas: Repo
 export interface PropsEditor {
   reporte: Reporte | null; plantilla: ReportePlantilla | null; plantillas: ReportePlantilla[]; reportes: Reporte[];
   personas: Persona[]; eventos: Evento[];
-  volver: () => void; abrir: (id: string) => void; enviarAhora: (r: Reporte) => Promise<void>; ocupado: string | null;
+  volver: () => void; abrir: (id: string) => void; enviarAhora: (r: Reporte) => Promise<void>; etiquetaRedactar: (r: Reporte) => string; ocupado: string | null;
 }
 
-export function Editor({ reporte, plantilla, plantillas, reportes, personas, eventos, volver, abrir, enviarAhora, ocupado }: PropsEditor) {
+export function Editor({ reporte, plantilla, plantillas, reportes, personas, eventos, volver, abrir, enviarAhora, etiquetaRedactar, ocupado }: PropsEditor) {
   const campana = useCampana();
   const cid = campana.id;
   const hoy = hoyDe(campana);
@@ -224,7 +224,7 @@ export function Editor({ reporte, plantilla, plantillas, reportes, personas, eve
             <Button
               variant="secondary"
               size="sm"
-              label={ocupado === `env-${reporte.id}` ? 'Poniendo en cola…' : 'Poner en cola'}
+              label={etiquetaRedactar(reporte)}
               isDisabled={sucio || !!ocupado}
               onClick={() => enviarAhora(reporte)}
             />

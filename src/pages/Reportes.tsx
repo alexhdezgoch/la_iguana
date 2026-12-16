@@ -79,7 +79,11 @@ export default function Reportes() {
   }
   // Un envío nuevo nace en revisión: se abre para que la IA redacte el análisis y el analista lo corrija.
   const enviarAhora = (r: Reporte) => correr(`env-${r.id}`, async () => { const e = await ponerEnCola(r, { campana, hoy, listas }); ir({ ver: null, plantilla: null, envio: e.id }); },
-    `"${r.nombre}" quedó en revisión. La IA está redactando el análisis.`);
+    `La IA está redactando "${r.nombre}". Corrige lo que haga falta y apruébalo.`);
+  // Un paso: abre el borrador de hoy de este reporte (si ya existe) o lo crea y la IA lo redacta.
+  const borradorDeHoy = (r: Reporte) => envios.datos.find((e) => e.reporte_id === r.id && (e.estado === 'En revisión' || e.estado === 'Borrador') && diaEn(e.generado_en, zona) === hoy) ?? null;
+  const redactar = async (r: Reporte) => { const b = borradorDeHoy(r); if (b) ir({ ver: null, plantilla: null, envio: b.id }); else await enviarAhora(r); };
+  const etiquetaRedactar = (r: Reporte) => (ocupado === `env-${r.id}` ? 'Redactando…' : borradorDeHoy(r) ? 'Abrir borrador de hoy' : 'Redactar ahora');
   const pausar = (r: Reporte) => correr(`pau-${r.id}`, () => db.cambiar('reportes', r.id, { estado: r.estado === 'Pausado' ? 'Activo' : 'Pausado' }),
     r.estado === 'Pausado' ? `"${r.nombre}" vuelve a estar activo.` : `"${r.nombre}" quedó en pausa.`);
   const aprobar = (e: ReporteEnvio) => correr(`apr-${e.id}`, async () => {
@@ -124,7 +128,8 @@ export default function Reportes() {
           eventos={eventos.datos}
           volver={() => ir({ ver: null, plantilla: null })}
           abrir={(id) => ir({ ver: id, plantilla: null })}
-          enviarAhora={enviarAhora}
+          enviarAhora={redactar}
+          etiquetaRedactar={etiquetaRedactar}
           ocupado={ocupado}
         />
       </Carga>
@@ -277,7 +282,7 @@ export default function Reportes() {
                               <td>
                                 <div className="rep-cell-main">
                                   <div className="rep-cell-title-row">
-                                    <button type="button" className="rep-link-title" onClick={() => ir({ ver: r.id })}>{r.nombre}</button>
+                                    <button type="button" className="rep-link-title" onClick={() => (puedeEditar ? redactar(r) : ir({ ver: r.id }))}>{r.nombre}</button>
                                     {r.requiere_aprobacion ? <Badge variant="info" label="Requiere aprobación" /> : null}
                                   </div>
                                   <span className="rep-cell-sub">{descripcionDe(r)}</span>
@@ -301,16 +306,16 @@ export default function Reportes() {
                               <td className="rep-cell-val">{proxTxt}</td>
                               <td>
                                 <div className="rep-acts">
-                                  <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />
                                   {puedeEditar ? (
                                     <>
                                       <Button
                                         variant="secondary"
                                         size="sm"
-                                        label={ocupado === `env-${r.id}` ? 'Encolando…' : 'Poner en cola'}
+                                        label={etiquetaRedactar(r)}
                                         isDisabled={!!ocupado}
-                                        onClick={() => enviarAhora(r)}
+                                        onClick={() => redactar(r)}
                                       />
+                                      <Button variant="ghost" size="sm" label="Configurar" onClick={() => ir({ ver: r.id })} />
                                       <Button
                                         variant="ghost"
                                         size="sm"
@@ -319,7 +324,7 @@ export default function Reportes() {
                                         onClick={() => pausar(r)}
                                       />
                                     </>
-                                  ) : null}
+                                  ) : <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />}
                                 </div>
                               </td>
                             </tr>
@@ -347,7 +352,7 @@ export default function Reportes() {
                           <div className="rep-list-row" key={r.id}>
                             <div className="rep-list-main">
                               <div className="rep-cell-title-row">
-                                <button type="button" className="rep-link-title" onClick={() => ir({ ver: r.id })}>{r.nombre}</button>
+                                <button type="button" className="rep-link-title" onClick={() => (puedeEditar ? redactar(r) : ir({ ver: r.id }))}>{r.nombre}</button>
                                 {r.requiere_aprobacion ? <Badge variant="info" label="Requiere aprobación" /> : null}
                                 {enCola ? <Badge variant="warning" label="Pendiente de envío" /> : null}
                               </div>
@@ -356,16 +361,12 @@ export default function Reportes() {
                               </span>
                             </div>
                             <div className="rep-list-acts">
-                              <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />
                               {puedeEditar ? (
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  label={ocupado === `env-${r.id}` ? 'Encolando…' : 'Poner en cola'}
-                                  isDisabled={!!ocupado}
-                                  onClick={() => enviarAhora(r)}
-                                />
-                              ) : null}
+                                <>
+                                  <Button variant="secondary" size="sm" label={etiquetaRedactar(r)} isDisabled={!!ocupado} onClick={() => redactar(r)} />
+                                  <Button variant="ghost" size="sm" label="Configurar" onClick={() => ir({ ver: r.id })} />
+                                </>
+                              ) : <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />}
                             </div>
                           </div>
                         );

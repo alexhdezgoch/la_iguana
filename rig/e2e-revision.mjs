@@ -36,7 +36,7 @@ await pagina.click('button[type=submit]');
 await pagina.waitForSelector('.app');
 await pagina.goto(base + '/c/presidenciales/reportes?ver=pres-rep-diario', { waitUntil: 'networkidle' });
 await pagina.screenshot({ path: 'rig/.run/rev-1-editor.png' });
-await pagina.getByRole('button', { name: /Poner en cola|Enviar ahora/ }).first().click();
+await pagina.getByRole('button', { name: /Redactar ahora|Poner en cola/ }).first().click();
 await pagina.waitForSelector('text=Análisis para revisar', { timeout: 15000 });
 await pagina.waitForSelector('text=Borrador IA', { timeout: 20000 });
 await pagina.waitForTimeout(500);

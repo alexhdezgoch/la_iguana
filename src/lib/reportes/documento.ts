@@ -313,7 +313,7 @@ export interface Config {
 }
 
 /** Texto de las secciones de análisis antes de redactar: la IA las escribe en cada envío y un analista las revisa. */
-export const SIN_REDACTAR = 'La IA redacta esta sección con los datos de cada envío. Un analista la revisa antes de que salga.';
+export const SIN_REDACTAR = 'La IA escribe esta sección con los datos del día cuando pulsas "Redactar ahora". Un analista la revisa antes de que salga.';
 
 /** Arma el documento con los datos actuales. Las secciones apagadas (activa === false) no entran. */
 export function construir(d: DatosDoc, c: Config): Contenido {
