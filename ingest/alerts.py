@@ -307,6 +307,35 @@ def _build_alert_copy(
     return tipo, texto, explicacion
 
 
+MIN_MENCIONES_CAIDA = 20  # por semana; con menos, una caída de "puntos" es ruido
+
+
+def _es_caida_de_neto(rule: dict[str, Any], condicion: dict[str, Any], metrica: str) -> bool:
+    """Reglas tipo "Sentimiento neto baja 5 puntos en 7 días": miden el cambio, no el valor."""
+    if metrica != "neto":
+        return False
+    texto = fold(f"{rule.get('tipo') or ''} {condicion.get('texto') or ''}")
+    return "baja" in texto or "cae" in texto or "caida" in texto
+
+
+def _caida_de_neto(series: list[dict[str, Any]], dias: int = 7) -> tuple[float | None, str, list[int]]:
+    """Puntos que bajó el neto: semana anterior menos la última. None si alguna semana tiene poca base."""
+    def neto(rows: list[dict[str, Any]]) -> float | None:
+        total = sum(int(r.get("menciones") or 0) for r in rows)
+        if total < MIN_MENCIONES_CAIDA:
+            return None
+        fav = sum(int(r.get("favorable") or 0) for r in rows)
+        desf = sum(int(r.get("desfavorable") or 0) for r in rows)
+        return (fav - desf) * 100.0 / total
+
+    ultima, previa = series[-dias:], series[-2 * dias : -dias]
+    ahora, antes = neto(ultima), neto(previa)
+    if ahora is None or antes is None:
+        return None, "", []
+    caida = antes - ahora
+    return caida, f"bajó {caida:.0f} puntos (de {antes:+.0f} a {ahora:+.0f})", [int(round(antes)), int(round(ahora))]
+
+
 def evaluate_alert_rules(
     sb: SupabaseClient,
     ctx: CampaignContext,
@@ -327,7 +356,7 @@ def evaluate_alert_rules(
     existing_alerts = sb.select(
         "alertas",
         {"campana_id": f"eq.{ctx.campana_id}", "estado": f"in.({open_states})"},
-        select="id,regla_id,figura_id,disparos",
+        select="id,regla_id,figura_id,disparos,estado,detalle",
     )
 
     metricas_by_figura = _select_latest_metrics(metricas_rows)
@@ -342,6 +371,7 @@ def evaluate_alert_rules(
     triggered_alerts: list[dict[str, Any]] = []
     skipped_duplicates = 0
     inserted_count = 0
+    auto_resolved = 0
 
     for rule in rules:
         rule_id = rule.get("id")
@@ -361,7 +391,10 @@ def evaluate_alert_rules(
         except (TypeError, ValueError):
             continue
 
-        operador = _normalize_operator(metrica, condicion)
+        caida = _es_caida_de_neto(rule, condicion, metrica)
+        # A drop rule fires when the drop reaches the threshold (before: "neto < 5", so an ally
+        # sitting at 0 fired on every run although nothing dropped).
+        operador = ">=" if caida else _normalize_operator(metrica, condicion)
         comparator = OPERATORS[operador]
         ventana = str(condicion.get("ventana") or "Últimas 24 h")
         targets = _resolve_target_figures(rule, condicion, ctx, metricas_by_figura)
@@ -372,26 +405,64 @@ def evaluate_alert_rules(
             if not fid:
                 continue
 
-            value, valor_label, chart_series = _measure_metric(
-                metrica,
-                condicion,
-                metricas_by_figura.get(fid),
-                series_by_figura.get(fid, []),
-            )
-            if value is None or not comparator(value, umbral):
-                continue
-
+            if caida:
+                value, valor_label, chart_series = _caida_de_neto(series_by_figura.get(fid, []))
+            else:
+                value, valor_label, chart_series = _measure_metric(
+                    metrica,
+                    condicion,
+                    metricas_by_figura.get(fid),
+                    series_by_figura.get(fid, []),
+                )
             dedup_key = (rule_id, fid)
             open_alert = open_by_key.get(dedup_key)
+
+            if value is None:
+                continue
+            if not comparator(value, umbral):
+                # The condition stopped holding: an untouched automatic alert closes itself, so the
+                # next crossing opens a fresh alert instead of folding forever into a stale one
+                # (Dec 10-14: every rule had an open alert, so no new alert appeared for days).
+                if open_alert is not None and open_alert.get("estado") == "Nueva" and open_alert.get("id"):
+                    if not dry_run:
+                        sb.update(
+                            "alertas",
+                            {"id": f"eq.{open_alert['id']}", "estado": "eq.Nueva"},
+                            {
+                                "estado": "Resuelta",
+                                "resuelta_en": now_iso,
+                                "motivo_cierre": f"Se cerró sola: la condición dejó de cumplirse ({valor_label}).",
+                            },
+                        )
+                        sb.insert(
+                            "alerta_actividad",
+                            {
+                                "campana_id": ctx.campana_id,
+                                "alerta_id": open_alert["id"],
+                                "texto": f"Se cerró sola: {valor_label} ya no cumple la regla.",
+                                "creada_en": now_iso,
+                            },
+                            returning=False,
+                        )
+                    open_by_key.pop(dedup_key, None)
+                    auto_resolved += 1
+                continue
+
             if open_alert is not None:
                 skipped_duplicates += 1
                 rule_triggers += 1
                 if not dry_run and open_alert.get("id"):
                     open_alert["disparos"] = int(open_alert.get("disparos") or 1) + 1
+                    detalle = dict(open_alert.get("detalle") or {})
+                    detalle["ultimo_disparo"] = now_iso
+                    detalle["valor_numerico"] = round(value, 2)
+                    if chart_series:
+                        detalle.setdefault("grafica", {})["serie"] = chart_series
+                    open_alert["detalle"] = detalle
                     sb.update(
                         "alertas",
                         {"id": f"eq.{open_alert['id']}"},
-                        {"disparos": open_alert["disparos"], "valor": valor_label},
+                        {"disparos": open_alert["disparos"], "valor": valor_label, "detalle": detalle},
                     )
                 continue
 
@@ -399,6 +470,9 @@ def evaluate_alert_rules(
             tipo, texto, explicacion = _build_alert_copy(
                 rule, figura, metrica, operador, umbral, valor_label, umbral_label, ventana
             )
+            if caida:
+                umbral_label = f"baja de {umbral:g} puntos o más"
+                texto = f"El sentimiento neto de {figura.get('nombre') or fid} {valor_label} en 7 días."
             severidad = _normalize_severity(rule.get("severidad"), value, umbral)
 
             alert_row: dict[str, Any] = {
@@ -471,12 +545,15 @@ def evaluate_alert_rules(
         "triggered": len(triggered_alerts),
         "inserted": inserted_count,
         "skipped_duplicates": skipped_duplicates,
+        "auto_resolved": auto_resolved,
         "alerts": triggered_alerts,
     }
 
 
 if __name__ == "__main__":
     # Offline self-test using an in-memory mock SupabaseClient.
+    import copy
+
     class _MockSupabase:
         def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
             self.tables = {k: [dict(r) for r in v] for k, v in tables.items()}
@@ -720,6 +797,33 @@ if __name__ == "__main__":
     assert res2["skipped_duplicates"] == 4
     assert len(mock_sb.tables["alertas"]) == 5
     assert existing["disparos"] == 3
+
+    # The rival's risk drops below the threshold: the untouched "Nueva" alert for r-neto closes
+    # itself, while existing-1 ("En revisión", a person took it) stays open.
+    sb_c = _MockSupabase(copy.deepcopy(mock_sb.tables))
+    existing_c = next(a for a in sb_c.tables["alertas"] if a["id"] == "existing-1")
+    rival = next(m for m in sb_c.tables["figura_metricas"] if m["figura_id"] == "fig-rival")
+    rival_prev = dict(rival)
+    rival.update({"riesgo": 50, "neto": 5, "desfavorable": 20})
+    res3 = evaluate_alert_rules(sb_c, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res3["auto_resolved"] == 2, res3  # r-neto and r-neg on the rival
+    assert existing_c["estado"] == "En revisión"
+    cerradas = [a for a in sb_c.tables["alertas"] if a.get("motivo_cierre", "").startswith("Se cerró sola")]
+    assert len(cerradas) == 2 and all(a["estado"] == "Resuelta" for a in cerradas)
+    # It crosses again: a fresh alert, not a fold into the closed one.
+    rival.update(rival_prev)
+    res4 = evaluate_alert_rules(sb_c, ctx, dry_run=False)  # type: ignore[arg-type]
+    assert res4["inserted"] == 2, res4
+
+    # "Sentimiento neto baja 5 puntos en 7 días" measures the drop, not the level.
+    semana = lambda fav, desf: [{"menciones": 10, "favorable": fav, "desfavorable": desf}] * 7  # noqa: E731
+    v, label, _ = _caida_de_neto(semana(6, 2) + semana(4, 3))  # +40 -> +10
+    assert v == 30 and "de +40 a +10" in label, (v, label)
+    v, _, _ = _caida_de_neto(semana(3, 3) + semana(3, 3))  # flat at 0: no drop
+    assert v == 0
+    assert _caida_de_neto([{"menciones": 1, "favorable": 1}] * 14)[0] is None  # too thin to judge
+    assert _es_caida_de_neto({"tipo": "Sentimiento neto baja"}, {"texto": "Baja 5 puntos en 7 días"}, "neto")
+    assert not _es_caida_de_neto({"tipo": "Caída de sentimiento neto"}, {}, "riesgo")
 
     # disparos_30d counts triggers of alerts detected in the last 30 days, not a running total.
     r_neg = next(r for r in mock_sb.tables["reglas_alerta"] if r["id"] == "r-neg")
