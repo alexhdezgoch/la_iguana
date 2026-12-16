@@ -1,4 +1,4 @@
-"""Scheduled report generator and optional Resend mailer for La Iguana.
+"""Scheduled report generator for Wana: creates envíos "En revisión" (never emails; an analyst approves).
 
 Builds structured JSON + Spanish HTML summaries from `figura_metricas`,
 `series_diarias`, and open `alertas`, inserting rows into `reporte_envios`.
@@ -7,20 +7,14 @@ Python 3 stdlib only. Never prints API keys.
 from __future__ import annotations
 
 import html
-import json
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .env import get_env
 from .models import CARACAS_TZ, CampaignContext
 from .supabase_client import SupabaseClient
 from .text_utils import fold, iso_utc
 
 OPEN_ALERT_STATES = {"Nueva", "En revisión"}
-RESEND_API_URL = "https://api.resend.com/emails"
-DEFAULT_FROM_EMAIL = "La Iguana <reportes@laiguana.app>"
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -239,41 +233,6 @@ def _build_html_summary(
     )
 
 
-def _send_via_resend(
-    api_key: str,
-    from_email: str,
-    to_emails: list[str],
-    subject: str,
-    html_body: str,
-    timeout: int = 20,
-) -> dict[str, Any]:
-    payload = json.dumps(
-        {
-            "from": from_email,
-            "to": to_emails,
-            "subject": subject,
-            "html": html_body,
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        RESEND_API_URL,
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"Resend API failed ({exc.code}): {detail}") from exc
-
-
 def generate_due_reports(
     sb: SupabaseClient,
     ctx: CampaignContext,
@@ -325,20 +284,11 @@ def generate_due_reports(
     series_summary = _summarize_series(series_rows)
     campana_nombre = str(ctx.campana.get("nombre") or ctx.campana_id)
 
-    # Only fetch personas if we might need email addresses for sending.
-    personas_by_id: dict[str, dict[str, Any]] = {}
-    if send_email and not dry_run and due_reports:
-        org_id = ctx.campana.get("org_id")
-        if org_id:
-            for p in sb.select("personas", {"org_id": f"eq.{org_id}"}):
-                if p.get("id"):
-                    personas_by_id[str(p["id"])] = p
-
-    resend_key = get_env("RESEND_API_KEY") if (send_email and not dry_run) else None
-    from_email = get_env("RESEND_FROM_EMAIL", DEFAULT_FROM_EMAIL) or DEFAULT_FROM_EMAIL
-
+    # Generation never emails anything: every envío starts "En revisión". The app builds the document,
+    # Claude drafts the analysis (api/redactar.ts) and an analyst reviews it before it can be approved.
+    # Migration 940 enforces this in the database too.
     envios_created = 0
-    emails_sent = 0
+    emails_sent = 0  # kept in the summary shape; generation never sends (see above)
     envios_summary: list[dict[str, Any]] = []
 
     for report in due_reports:
@@ -388,32 +338,14 @@ def generate_due_reports(
             "html": html_summary,
         }
 
-        recipient_emails = _resolve_recipient_emails(report, personas_by_id)
-        dest_count = _count_destinatarios(report, recipient_emails)
+        dest_count = _count_destinatarios(report, _resolve_recipient_emails(report, {}))
 
-        estado = "Pendiente de envío"
+        estado = "En revisión"
         enviado_en: str | None = None
         entregados = 0
-        extra: dict[str, Any] = {"send_email_requested": bool(send_email)}
-
-        if send_email and not dry_run and resend_key and recipient_emails:
-            resp = _send_via_resend(
-                api_key=resend_key,
-                from_email=from_email,
-                to_emails=recipient_emails,
-                subject=f"{titulo} — {campana_nombre}",
-                html_body=html_summary,
-            )
-            estado = "Enviado"
-            enviado_en = now_iso
-            entregados = len(recipient_emails)
-            emails_sent += 1
-            if resp.get("id"):
-                extra["resend_id"] = resp["id"]
-        elif send_email and not dry_run and not resend_key:
-            extra["nota"] = "RESEND_API_KEY no configurada; guardado como Pendiente de envío."
-        elif send_email and not dry_run and not recipient_emails:
-            extra["nota"] = "Sin correos de destinatarios resueltos; guardado como Pendiente de envío."
+        extra: dict[str, Any] = {"nota": "En revisión: la IA redacta el análisis al abrirlo y un analista lo corrige"}
+        if send_email:
+            extra["send_email_requested"] = True
 
         envio_row: dict[str, Any] = {
             "campana_id": ctx.campana_id,
@@ -665,7 +597,7 @@ if __name__ == "__main__":
     assert evento["proximo_envio"] is None, "per-event report must not stay due after sending"
 
     envio = next(e for e in mock_sb.tables["reporte_envios"] if e["reporte_id"] == "rep-diario")
-    assert envio["estado"] == "Pendiente de envío"
+    assert envio["estado"] == "En revisión"
     assert envio["enviado_en"] is None
     assert envio["contenido"]["resumen"]["alertas_abiertas"] == 1
     assert "<html lang='es'>" in envio["contenido"]["html"]

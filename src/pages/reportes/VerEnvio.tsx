@@ -11,7 +11,9 @@ import { useNombres, useTabla } from '../../lib/hooks';
 import type { Persona, Reporte, ReporteEnvio } from '../../lib/tipos';
 import { Documento, imprimir, paginas } from '../../lib/reportes/DocumentoVista';
 import type { Contenido } from '../../lib/reportes/documento';
-import { COLA, marcaDe, momento, periodoEnvio, pieDe } from './util';
+import { sinRevisar } from '../../lib/reportes/redaccion-nucleo';
+import { COLA, armarDocumento, marcaDe, momento, periodoEnvio, pieDe } from './util';
+import { PanelRevision, useRevision } from './Revision';
 
 const DOT_ENVIO: Record<string, 'success' | 'warning' | 'error' | 'neutral'> = {
   Entregado: 'success',
@@ -31,11 +33,12 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
   const hoy = hoyDe(campana);
   const zona = campana.zona_horaria;
   const { puedeEditar } = useRol();
-  const { org } = useSesion();
+  const { org, persona } = useSesion();
   const { aviso } = useAcciones();
   const personas = useTabla<Persona>('personas', { eq: { org_id: campana.org_id } });
   // Cliente no lee personas: quien aprobó sale de v_personas_campana.
   const { nombres } = useNombres();
+  const rev = useRevision(envio, { puedeEditar, personaId: persona?.id ?? null, armar: reporte ? () => armarDocumento(reporte, { campana, hoy }) : null });
 
   const atras = (
     <Button
@@ -64,7 +67,8 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
     );
   }
 
-  const contenido = envio.contenido as Contenido;
+  const contenido: Contenido = rev.local;
+  const faltan = sinRevisar(contenido);
   const conDoc = !!contenido?.secciones?.length;
   const pags = conDoc ? paginas(contenido) : [];
   const marca = marcaDe(contenido?.marca, campana, org);
@@ -78,9 +82,10 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
   ];
   if (aprobo) facts.push(['Aprobado por', aprobo]);
   if (envio.extra?.nota) facts.push(['Nota', envio.extra.nota]);
+  const bloqueado = rev.abierto && (!conDoc || faltan.length > 0 || rev.sucias.size > 0 || !!rev.redactando);
   const accion = !puedeEditar ? null
-    : envio.estado === 'En revisión' ? { t: 'Aprobar', f: () => aprobar(envio) }
-      : envio.estado === 'Borrador' ? { t: 'Poner en cola', f: () => aprobar(envio) }
+    : envio.estado === 'En revisión' ? { t: faltan.length ? `Aprobar (faltan ${faltan.length})` : 'Aprobar', f: () => aprobar(envio) }
+      : envio.estado === 'Borrador' ? { t: faltan.length ? `Poner en cola (faltan ${faltan.length})` : 'Poner en cola', f: () => aprobar(envio) }
         : envio.estado === 'Pendiente de envío' ? null
           : { t: 'Volver a poner en cola', f: () => reenviar(envio) };
 
@@ -110,7 +115,7 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
           ) : null}
           {accion ? (
             <span className="wana-primary-btn">
-              <Button variant="primary" size="sm" label={accion.t} isDisabled={!!ocupado} onClick={accion.f} />
+              <Button variant="primary" size="sm" label={accion.t} isDisabled={!!ocupado || bloqueado} onClick={accion.f} />
             </span>
           ) : null}
         </div>
@@ -141,6 +146,13 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
 
           {envio.estado === 'Pendiente de envío' ? <p className="rep-note">{COLA}</p> : null}
 
+          {conDoc && contenido.secciones!.some((s) => s.ia) ? (
+            <>
+              <Divider />
+              <PanelRevision r={rev} editable={puedeEditar && rev.abierto} />
+            </>
+          ) : null}
+
           {conDoc ? (
             <>
               <Divider />
@@ -166,8 +178,8 @@ export function VerEnvio({ envio, reporte, volver, editar, aprobar, reenviar, oc
             <div className="rep-empty">
               <EmptyState
                 isCompact
-                title="Sin copia guardada"
-                description="Este envío no guardó una copia del documento. Los envíos que se pongan en cola desde aquí guardan su copia."
+                title={rev.redactando ? 'Armando el documento…' : 'Sin copia guardada'}
+                description={rev.redactando ? 'Se arma con los datos de hoy y luego la IA redacta el análisis.' : 'Este envío no guardó una copia del documento.'}
               />
             </div>
           )}

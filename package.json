@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && tsc -p tsconfig.api.json && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "seed:sql": "node scripts/build-seed.mjs",
     "db:local": "bash scripts/db-local.sh"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@astryxdesign/core": "^0.7.18",
     "@astryxdesign/theme-neutral": "^0.7.18",
     "@stylexjs/stylex": "^0.19.2",
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@astryxdesign/cli": "^0.7.18",
+    "@types/node": "^22.20.8",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.1",

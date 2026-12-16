@@ -43,7 +43,7 @@ function Seccion({ s }: { s: SeccionDoc }) {
     <section className="ps">
       <div className="psh">
         <span className="pst">{s.titulo}</span>
-        {s.ia && (s.texto || s.puntos?.length) ? <span className="chip warn">Borrador IA, revisar</span> : null}
+        {s.ia && s.revision !== 'revisada' && (s.texto || s.puntos?.length) ? <span className="chip warn">Borrador IA, revisar</span> : null}
         {s.nota ? <span className="pgs sp">{s.nota}</span> : null}
       </div>
       {s.texto ? <p className="ptx">{s.texto}</p> : null}
@@ -92,6 +92,7 @@ export function Documento({ contenido, marca, pie, apagadas }: PropsDoc) {
             </header>
           ) : null}
           {secs.map((s) => <Seccion key={s.id} s={s} />)}
+          {i === pags.length - 1 && contenido.redaccion?.metodo ? <p className="pgs" role="note">Método: {contenido.redaccion.metodo}</p> : null}
           <footer className="pgf"><span>{pie}</span><span>{conNotas ? 'Incluye notas internas' : 'Sin notas internas'}</span><span>Página {i + 1} de {pags.length}</span></footer>
         </article>
       ))}

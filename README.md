@@ -36,4 +36,4 @@ Cuentas de prueba: `admin`, `analista`, `lector`, `cliente`, `ajeno` `@rig.test`
 
 ## Producción
 
-Variables en Vercel: `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY`. En Supabase: correr las migraciones en orden y `supabase/seed.sql`, y desactivar el registro público.
+Variables en Vercel: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` y `ANTHROPIC_API_KEY` (la usa solo la función `api/redactar.ts`, que redacta con Claude el análisis de cada reporte; opcional `ANTHROPIC_REPORTES_MODEL`, por defecto `claude-opus-5-5`). En Supabase: correr las migraciones en orden y `supabase/seed.sql`, y desactivar el registro público.

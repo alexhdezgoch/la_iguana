@@ -16,11 +16,24 @@ export interface CifraDoc { etiqueta: string; valor: string; detalle?: string }
 export interface PuntoDoc { texto: string; por_que?: string; que_hacer?: string }
 export interface SeccionDoc {
   id: string; pagina?: number; titulo: string; ia?: boolean; nota?: string; texto?: string;
+  /** Secciones de análisis (ia): 'ia' = borrador sin tocar, 'editada' = el equipo la cambió, 'revisada' = lista para salir. */
+  revision?: 'ia' | 'editada' | 'revisada'; revisada_por?: string; revisada_en?: string;
+  /** Solo para el equipo, nunca se imprimen: confianza del borrador y avisos (cifras sin respaldo, datos viejos, sentimiento sin IA). */
+  confianza?: 'alta' | 'media' | 'baja'; motivo_confianza?: string; avisos?: string[];
   /** Mensaje cuando la sección no tiene datos todavía. */
   vacio?: string;
   cifras?: CifraDoc[]; puntos?: PuntoDoc[]; items?: ItemDoc[];
 }
-export interface Contenido { tipo_doc?: string; titulo?: string; meta?: string; marca?: 'Consultora' | 'Cliente'; secciones?: SeccionDoc[]; generado_desde?: string }
+export interface Redaccion {
+  estado: 'pendiente' | 'lista' | 'fallo'; modelo?: string; generado_en?: string; intentos?: number; error?: string;
+  /** Línea impresa al final del documento: cómo se clasificó el sentimiento y que el análisis lo revisó el equipo. */
+  metodo?: string; avisos?: string[];
+}
+export interface Contenido {
+  tipo_doc?: string; titulo?: string; meta?: string; marca?: 'Consultora' | 'Cliente'; secciones?: SeccionDoc[]; generado_desde?: string;
+  /** Estado de la redacción con IA de las secciones de análisis. */
+  redaccion?: Redaccion;
+}
 export interface SeccionCfg { id: string; titulo: string; ia?: boolean; activa?: boolean }
 
 // ---------- catálogos fijos de la interfaz ----------
@@ -29,27 +42,43 @@ export const FRECUENCIAS = ['Diario', 'Semanal', 'Por evento', 'Una vez'] as con
 export const FORMATOS_DEST = ['Correo con PDF', 'Enlace con acceso', 'WhatsApp resumen'] as const;
 export const DIAS_SEMANA = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
 
+/** Sección de análisis por figura: la IA cuenta qué se dijo de cada figura seguida en la ventana del reporte. */
+const FIGURAS: SeccionCfg = { id: 'figuras', titulo: 'Qué se dijo de cada figura', ia: true };
+
 /** Secciones disponibles por tipo, para reportes nuevos sin plantilla. */
 export const SECCIONES_TIPO: Record<string, SeccionCfg[]> = {
   'Corte diario': [
     { id: 'esencial', titulo: 'Lo esencial', ia: true }, { id: 'cifras', titulo: 'Cifras del día' },
-    { id: 'alertas', titulo: 'Alertas abiertas' }, { id: 'narr', titulo: 'Narrativas en movimiento' }, { id: 'medios', titulo: 'Medios' },
+    { id: 'alertas', titulo: 'Alertas abiertas' }, { id: 'narr', titulo: 'Narrativas en movimiento' }, FIGURAS, { id: 'medios', titulo: 'Medios' },
     { id: 'rivales', titulo: 'Rivales' }, { id: 'agenda', titulo: 'Agenda de hoy y próximos eventos' }, { id: 'reco', titulo: 'Recomendación', ia: true },
   ],
   'Semanal de narrativas': [
-    { id: 'resumen', titulo: 'Resumen ejecutivo', ia: true }, { id: 'narr', titulo: 'Narrativas' }, { id: 'temas', titulo: 'Temas' },
+    { id: 'resumen', titulo: 'Resumen ejecutivo', ia: true }, { id: 'narr', titulo: 'Narrativas' }, FIGURAS, { id: 'temas', titulo: 'Temas' },
     { id: 'part', titulo: 'Participación por figura' }, { id: 'vigilar', titulo: 'Para vigilar' },
   ],
   'Post-evento': [
     { id: 'balance', titulo: 'Balance', ia: true }, { id: 'cifras', titulo: 'Cifras del evento' }, { id: 'curva', titulo: 'Antes, durante y después' },
-    { id: 'gano', titulo: 'Quién ganó la conversación' }, { id: 'mensajes', titulo: 'Mensajes clave' }, { id: 'medios', titulo: 'Cobertura en medios' },
+    { id: 'gano', titulo: 'Quién ganó la conversación' }, FIGURAS, { id: 'mensajes', titulo: 'Mensajes clave' }, { id: 'medios', titulo: 'Cobertura en medios' },
     { id: 'rivales', titulo: 'Reacciones de rivales' }, { id: 'aprend', titulo: 'Aprendizajes' },
   ],
   'A la medida': [
-    { id: 'resumen', titulo: 'Resumen', ia: true }, { id: 'cifras', titulo: 'Cifras del periodo' }, { id: 'part', titulo: 'Participación por figura' },
+    { id: 'resumen', titulo: 'Resumen', ia: true }, { id: 'cifras', titulo: 'Cifras del periodo' }, { id: 'part', titulo: 'Participación por figura' }, FIGURAS,
     { id: 'temas', titulo: 'Temas' }, { id: 'narr', titulo: 'Narrativas' }, { id: 'alertas', titulo: 'Alertas abiertas' }, { id: 'agenda', titulo: 'Próximos eventos' },
   ],
 };
+/** Reportes guardados antes de que existiera una sección: se agrega donde va en el tipo. Si el equipo la apagó, sigue apagada. */
+export function completarSecciones(tipo: string, secciones: SeccionCfg[] | null | undefined): SeccionCfg[] {
+  const base = SECCIONES_TIPO[tipo] ?? SECCIONES_TIPO['A la medida'];
+  const l = [...(secciones ?? base)];
+  if (!secciones) return l;
+  if (!l.some((s) => s.id === FIGURAS.id) && base.some((s) => s.id === FIGURAS.id)) {
+    const previa = base[base.findIndex((s) => s.id === FIGURAS.id) - 1]?.id;
+    const i = l.findIndex((s) => s.id === previa);
+    l.splice(i >= 0 ? i + 1 : l.length, 0, { ...FIGURAS });
+  }
+  return l;
+}
+
 /** Sección de texto de análisis por defecto de cada tipo. */
 export const ANALISIS_TIPO: Record<string, string> = { 'Corte diario': 'reco', 'Semanal de narrativas': 'resumen', 'Post-evento': 'balance', 'A la medida': 'resumen' };
 
@@ -280,12 +309,11 @@ function generar(d: DatosDoc, id: string, porEvento: boolean): Omit<SeccionDoc, 
 export interface Config {
   tipo: string; nombre: string; secciones: SeccionCfg[];
   marca?: 'Consultora' | 'Cliente';
-  /** Texto de análisis escrito por el equipo, para la sección indicada. */
-  analisis?: { id: string; texto: string } | null;
-  /** Último documento guardado de este reporte: de ahí se toman los textos de las secciones de análisis. */
-  previo?: Contenido | null;
   perfil?: boolean;
 }
+
+/** Texto de las secciones de análisis antes de redactar: la IA las escribe en cada envío y un analista las revisa. */
+export const SIN_REDACTAR = 'La IA escribe esta sección con los datos del día cuando pulsas "Redactar ahora". Un analista la revisa antes de que salga.';
 
 /** Arma el documento con los datos actuales. Las secciones apagadas (activa === false) no entran. */
 export function construir(d: DatosDoc, c: Config): Contenido {
@@ -293,16 +321,10 @@ export function construir(d: DatosDoc, c: Config): Contenido {
   const activas = c.secciones.filter((s) => s.activa !== false);
   const secciones: SeccionDoc[] = activas.map((s, i) => {
     const base = { id: s.id, titulo: s.titulo, ia: !!s.ia, pagina: activas.length > 4 && i >= 3 ? 2 : 1 };
-    const previa = c.previo?.secciones?.find((x) => x.id === s.id);
-    if (c.analisis && c.analisis.id === s.id && c.analisis.texto.trim()) {
-      const texto = c.analisis.texto.trim();
-      // Si el texto es el borrador guardado sin cambios sigue marcado como IA; si lo escribió el equipo, no.
-      return { ...base, ia: base.ia && previa?.texto?.trim() === texto, texto };
-    }
     if (s.ia) {
-      if (previa && (previa.texto || previa.puntos?.length)) return { ...base, nota: previa.nota, texto: previa.texto, puntos: previa.puntos };
-      if (s.id === 'balance' && porEvento) return { ...base, ...generar(d, s.id, porEvento) };
-      return { ...base, vacio: 'Texto de análisis sin escribir. Se escribe en el editor del reporte.' };
+      // El balance que el equipo ya escribió en el evento es texto humano: entra tal cual, sin pasar por la IA.
+      if (s.id === 'balance' && porEvento && d.evento?.veredicto) return { ...base, ia: false, texto: d.evento.veredicto };
+      return { ...base, vacio: SIN_REDACTAR };
     }
     return { ...base, ...generar(d, s.id, porEvento) };
   });

@@ -22,6 +22,7 @@ import type { Evento, Persona, Reporte, ReporteEnvio, ReportePlantilla } from '.
 import { Editor } from './reportes/Editor';
 import { VerEnvio } from './reportes/VerEnvio';
 import type { Contenido, SeccionCfg } from '../lib/reportes/documento';
+import { listoParaAprobar, sinRevisar } from '../lib/reportes/redaccion-nucleo';
 import { COLA, aLas, descripcionDe, enDias, gmt, listasDe, momento, nombreDest, periodoEnvio, ponerEnCola, resumenDest } from './reportes/util';
 import './Reportes.css';
 
@@ -71,23 +72,32 @@ export default function Reportes() {
     window.scrollTo(0, 0);
   };
   const repDe = (id: string) => reportes.datos.find((r) => r.id === id) ?? null;
-  const previoDe = (id: string) => envios.datos.find((e) => e.reporte_id === id && e.contenido?.secciones?.length)?.contenido as Contenido | undefined ?? null;
 
   async function correr(clave: string, fn: () => Promise<unknown>, ok: string, enlace?: { texto: string; a: string }) {
     setOcupado(clave);
     try { await fn(); aviso(ok, enlace); } catch (e) { aviso(e instanceof Error ? e.message : String(e)); } finally { setOcupado(null); }
   }
-  const enviarAhora = (r: Reporte) => correr(`env-${r.id}`, () => ponerEnCola(r, { campana, hoy, personaId: persona?.id ?? null, listas, previo: previoDe(r.id) }),
-    `"${r.nombre}" quedó pendiente de envío. ${COLA}`, { texto: 'Ver en historial', a: `/c/${cid}/reportes?tab=hist` });
+  // Un envío nuevo nace en revisión: se abre para que la IA redacte el análisis y el analista lo corrija.
+  const enviarAhora = (r: Reporte) => correr(`env-${r.id}`, async () => { const e = await ponerEnCola(r, { campana, hoy, listas }); ir({ ver: null, plantilla: null, envio: e.id }); },
+    `La IA está redactando "${r.nombre}". Corrige lo que haga falta y apruébalo.`);
+  // Un paso: abre el borrador de hoy de este reporte (si ya existe) o lo crea y la IA lo redacta.
+  const borradorDeHoy = (r: Reporte) => envios.datos.find((e) => e.reporte_id === r.id && (e.estado === 'En revisión' || e.estado === 'Borrador') && diaEn(e.generado_en, zona) === hoy) ?? null;
+  const redactar = async (r: Reporte) => { const b = borradorDeHoy(r); if (b) ir({ ver: null, plantilla: null, envio: b.id }); else await enviarAhora(r); };
+  const etiquetaRedactar = (r: Reporte) => (ocupado === `env-${r.id}` ? 'Redactando…' : borradorDeHoy(r) ? 'Abrir borrador de hoy' : 'Redactar ahora');
   const pausar = (r: Reporte) => correr(`pau-${r.id}`, () => db.cambiar('reportes', r.id, { estado: r.estado === 'Pausado' ? 'Activo' : 'Pausado' }),
     r.estado === 'Pausado' ? `"${r.nombre}" vuelve a estar activo.` : `"${r.nombre}" quedó en pausa.`);
-  const aprobar = (e: ReporteEnvio) => correr(`apr-${e.id}`, () => db.cambiar('reporte_envios', e.id, { estado: 'Pendiente de envío', aprobado_por: persona?.id ?? null, extra: { ...e.extra, nota: 'Aprobado, en cola de envío' } }),
-    `Aprobado. ${COLA}`);
+  const aprobar = (e: ReporteEnvio) => correr(`apr-${e.id}`, async () => {
+    const c = e.contenido as Contenido;
+    if (!c?.secciones?.length) throw new Error('Este envío todavía no tiene documento. Ábrelo con "Revisar" para armarlo y revisar el análisis.');
+    const faltan = sinRevisar(c);
+    if (faltan.length) throw new Error(`Falta revisar: ${faltan.map((s) => s.titulo).join(', ')}. Ábrelo con "Revisar".`);
+    await db.cambiar('reporte_envios', e.id, { estado: 'Pendiente de envío', aprobado_por: persona?.id ?? null, extra: { ...e.extra, nota: 'Aprobado, en cola de envío' } });
+  }, `Aprobado. ${COLA}`);
   const reenviar = (e: ReporteEnvio) => correr(`ree-${e.id}`, () => db.crear('reporte_envios', {
     campana_id: cid, reporte_id: e.reporte_id, titulo: `${e.titulo ?? 'Reporte'} · reenvío`, periodo_inicio: e.periodo_inicio, periodo_fin: e.periodo_fin,
-    estado: 'Pendiente de envío', destinatarios: e.estado === 'Entregado' ? e.destinatarios : Math.max(0, (e.destinatarios ?? 0) - (e.entregados ?? 0)), entregados: 0,
-    contenido: e.contenido, extra: { reenvio_de: e.id, nota: e.estado === 'Entregado' ? 'Reenvío a todos, en cola' : 'Reenvío a quienes no lo recibieron, en cola', origen: 'manual', pedido_por: persona?.id ?? null },
-  }), `Reenvío pendiente. ${COLA}`);
+    estado: 'En revisión', destinatarios: e.estado === 'Entregado' ? e.destinatarios : Math.max(0, (e.destinatarios ?? 0) - (e.entregados ?? 0)), entregados: 0,
+    contenido: e.contenido, extra: { reenvio_de: e.id, nota: e.estado === 'Entregado' ? 'Reenvío a todos, en revisión' : 'Reenvío a quienes no lo recibieron, en revisión', origen: 'manual', pedido_por: persona?.id ?? null },
+  }), 'Reenvío en revisión: apruébalo para ponerlo en cola.');
   const sacarDeCola = (e: ReporteEnvio) => correr(`sac-${e.id}`, () => db.cambiar('reporte_envios', e.id, { estado: 'Borrador', extra: { ...e.extra, nota: 'Sacado de la cola' } }), 'Quedó como borrador, fuera de la cola.');
 
   // ---------- editor y vista de un envío ----------
@@ -114,12 +124,12 @@ export default function Reportes() {
           plantilla={plantillas.datos.find((p) => p.id === params.get('plantilla')) ?? null}
           plantillas={plantillas.datos}
           reportes={reportes.datos}
-          previo={ver === 'nuevo' ? null : previoDe(ver)}
           personas={personas.datos}
           eventos={eventos.datos}
           volver={() => ir({ ver: null, plantilla: null })}
           abrir={(id) => ir({ ver: id, plantilla: null })}
-          enviarAhora={enviarAhora}
+          enviarAhora={redactar}
+          etiquetaRedactar={etiquetaRedactar}
           ocupado={ocupado}
         />
       </Carga>
@@ -129,6 +139,7 @@ export default function Reportes() {
     return (
       <Carga estados={[reportes, envios]}>
         <VerEnvio
+          key={envioId}
           envio={envios.datos.find((e) => e.id === envioId) ?? null}
           reporte={repDe(envios.datos.find((e) => e.id === envioId)?.reporte_id ?? '')}
           volver={() => ir({ envio: null })}
@@ -271,7 +282,7 @@ export default function Reportes() {
                               <td>
                                 <div className="rep-cell-main">
                                   <div className="rep-cell-title-row">
-                                    <button type="button" className="rep-link-title" onClick={() => ir({ ver: r.id })}>{r.nombre}</button>
+                                    <button type="button" className="rep-link-title" onClick={() => (puedeEditar ? redactar(r) : ir({ ver: r.id }))}>{r.nombre}</button>
                                     {r.requiere_aprobacion ? <Badge variant="info" label="Requiere aprobación" /> : null}
                                   </div>
                                   <span className="rep-cell-sub">{descripcionDe(r)}</span>
@@ -295,16 +306,16 @@ export default function Reportes() {
                               <td className="rep-cell-val">{proxTxt}</td>
                               <td>
                                 <div className="rep-acts">
-                                  <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />
                                   {puedeEditar ? (
                                     <>
                                       <Button
                                         variant="secondary"
                                         size="sm"
-                                        label={ocupado === `env-${r.id}` ? 'Encolando…' : 'Poner en cola'}
+                                        label={etiquetaRedactar(r)}
                                         isDisabled={!!ocupado}
-                                        onClick={() => enviarAhora(r)}
+                                        onClick={() => redactar(r)}
                                       />
+                                      <Button variant="ghost" size="sm" label="Configurar" onClick={() => ir({ ver: r.id })} />
                                       <Button
                                         variant="ghost"
                                         size="sm"
@@ -313,7 +324,7 @@ export default function Reportes() {
                                         onClick={() => pausar(r)}
                                       />
                                     </>
-                                  ) : null}
+                                  ) : <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />}
                                 </div>
                               </td>
                             </tr>
@@ -341,7 +352,7 @@ export default function Reportes() {
                           <div className="rep-list-row" key={r.id}>
                             <div className="rep-list-main">
                               <div className="rep-cell-title-row">
-                                <button type="button" className="rep-link-title" onClick={() => ir({ ver: r.id })}>{r.nombre}</button>
+                                <button type="button" className="rep-link-title" onClick={() => (puedeEditar ? redactar(r) : ir({ ver: r.id }))}>{r.nombre}</button>
                                 {r.requiere_aprobacion ? <Badge variant="info" label="Requiere aprobación" /> : null}
                                 {enCola ? <Badge variant="warning" label="Pendiente de envío" /> : null}
                               </div>
@@ -350,16 +361,12 @@ export default function Reportes() {
                               </span>
                             </div>
                             <div className="rep-list-acts">
-                              <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />
                               {puedeEditar ? (
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  label={ocupado === `env-${r.id}` ? 'Encolando…' : 'Poner en cola'}
-                                  isDisabled={!!ocupado}
-                                  onClick={() => enviarAhora(r)}
-                                />
-                              ) : null}
+                                <>
+                                  <Button variant="secondary" size="sm" label={etiquetaRedactar(r)} isDisabled={!!ocupado} onClick={() => redactar(r)} />
+                                  <Button variant="ghost" size="sm" label="Configurar" onClick={() => ir({ ver: r.id })} />
+                                </>
+                              ) : <Button variant="ghost" size="sm" label="Vista previa" onClick={() => ir({ ver: r.id })} />}
                             </div>
                           </div>
                         );
@@ -383,6 +390,8 @@ export default function Reportes() {
                       {enRevision.map((e) => {
                         const r = repDe(e.reporte_id);
                         const nombres = r ? (r.destinatarios as Array<{ lista?: string; persona_id?: string }>).map((d) => (d.lista ? `la lista "${listas.find((l) => l.id === d.lista)?.nombre ?? d.lista}"` : nombreDest(d, listas, personas.datos).nombre)) : [];
+                        const listo = listoParaAprobar(e.contenido as Contenido);
+                        const faltan = sinRevisar(e.contenido as Contenido).length;
                         const para = nombres.length ? (nombres.length > 1 ? `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}` : nombres[0]) : null;
                         return (
                           <div className="rep-list-row" key={e.id}>
@@ -395,12 +404,12 @@ export default function Reportes() {
                                 </span>
                               </div>
                               <span className="rep-cell-sub">
-                                {[para ? `Para ${para}, ${e.destinatarios ?? 0} ${e.destinatarios === 1 ? 'contacto' : 'contactos'}.` : null, e.extra?.cierra_en ? `Se cierra ${aLas(e.extra.cierra_en, hoy, zona)}.` : null, e.extra?.nota ?? null].filter(Boolean).join(' ')}
+                                {[!e.contenido?.secciones?.length ? 'Sin documento todavía: se arma y la IA lo redacta al abrirlo.' : faltan ? `${faltan} ${faltan === 1 ? 'sección de análisis por revisar' : 'secciones de análisis por revisar'}.` : 'Análisis revisado.', para ? `Para ${para}, ${e.destinatarios ?? 0} ${e.destinatarios === 1 ? 'contacto' : 'contactos'}.` : null, e.extra?.cierra_en ? `Se cierra ${aLas(e.extra.cierra_en, hoy, zona)}.` : null, e.extra?.nota ?? null].filter(Boolean).join(' ')}
                               </span>
                             </div>
                             <div className="rep-list-acts">
                               <Button variant="secondary" size="sm" label="Revisar" onClick={() => ir({ envio: e.id })} />
-                              {puedeEditar ? (
+                              {puedeEditar && listo ? (
                                 <span className="wana-primary-btn">
                                   <Button variant="primary" size="sm" label="Aprobar" isDisabled={!!ocupado} onClick={() => aprobar(e)} />
                                 </span>
@@ -415,7 +424,7 @@ export default function Reportes() {
                             <span className="rep-cell-strong">{r.nombre} del {fecha(diaEn(r.proximo_envio, zona), 'dia')}</span>
                             <span className="rep-cell-sub">
                               El borrador se genera a las {String(r.extra.borrador_hora).replace(/^0/, '')}{r.extra.borrador_cierre ? ` y se cierra a las ${String(r.extra.borrador_cierre).replace(/^0/, '')}` : ''}.
-                              {r.requiere_aprobacion ? ' Necesita aprobación antes de salir.' : ` No requiere aprobación: queda listo para las ${(r.hora ?? '').replace(/^0/, '')} aunque nadie lo revise.`}
+                              {' La IA redacta el análisis y un analista lo revisa antes de que salga.'}
                             </span>
                           </div>
                           <span className="rep-status">
@@ -524,7 +533,9 @@ export default function Reportes() {
                       <tbody>
                         {hist.map((e) => {
                           const conDoc = !!e.contenido?.secciones?.length;
-                          const accion = e.estado === 'En revisión' ? ['Aprobar', () => aprobar(e)] as const
+                          const pendiente = (e.estado === 'En revisión' || e.estado === 'Borrador') && !listoParaAprobar(e.contenido as Contenido);
+                          const accion = pendiente ? ['Revisar', () => ir({ envio: e.id })] as const
+                            : e.estado === 'En revisión' ? ['Aprobar', () => aprobar(e)] as const
                             : e.estado === 'Borrador' ? ['Enviar', () => aprobar(e)] as const
                               : e.estado === 'Pendiente de envío' ? ['Quitar de cola', () => sacarDeCola(e)] as const
                                 : ['Reenviar', () => reenviar(e)] as const;

@@ -207,6 +207,11 @@ def _finish_ops_run(
                 "summary": {
                     "collect": summary.get("collect", {}),
                     "insert": summary.get("insert", {}),
+                    # Sentiment method counts: reports disclose how much was labeled by the LLM vs keywords.
+                    "classify": {
+                        k: summary.get("post", {}).get("classify", {}).get(k)
+                        for k in ("processed", "llm_used", "lexicon_used", "llm_requested", "llm_errors", "llm_failed")
+                    },
                 },
                 "finished_at": datetime.now(timezone.utc).isoformat(),
             },
