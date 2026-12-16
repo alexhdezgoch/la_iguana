@@ -4,6 +4,8 @@
 // Solo Administración y Análisis de la campaña del envío pueden pedirlo. La llave de Anthropic vive solo en el servidor.
 import Anthropic from '@anthropic-ai/sdk';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Contenido } from '../src/lib/reportes/documento.js';
 import {
   ESQUEMA, MAX_INTENTOS, SISTEMA, aplicarBorrador, calidad, lineaMetodo, mensajeUsuario, porRedactar, seccionesIa,
@@ -18,13 +20,24 @@ const json = (status: number, cuerpo: unknown) => new Response(JSON.stringify(cu
 
 export interface Dependencias { anthropic?: Pick<Anthropic, 'beta'>; supabaseUrl?: string; supabaseAnon?: string }
 
+// La URL y la llave pública de Supabase viven en .env.production (las usa el build de la app), no en Vercel.
+// vercel.json incluye ese archivo en la función; las variables de entorno, si existen, mandan.
+function envProduccion(): Record<string, string> {
+  try {
+    const texto = readFileSync(join(process.cwd(), '.env.production'), 'utf8');
+    return Object.fromEntries(texto.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && l.includes('='))
+      .map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim()]));
+  } catch { return {}; }
+}
+
 export async function POST(request: Request): Promise<Response> {
   return manejar(request, {});
 }
 
 export async function manejar(request: Request, dep: Dependencias): Promise<Response> {
-  const url = dep.supabaseUrl ?? process.env.VITE_SUPABASE_URL ?? process.env.SUPABASE_URL;
-  const anon = dep.supabaseAnon ?? process.env.VITE_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY;
+  const archivo = dep.supabaseUrl && dep.supabaseAnon ? {} : envProduccion();
+  const url = dep.supabaseUrl ?? process.env.VITE_SUPABASE_URL ?? process.env.SUPABASE_URL ?? archivo.VITE_SUPABASE_URL;
+  const anon = dep.supabaseAnon ?? process.env.VITE_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY ?? archivo.VITE_SUPABASE_ANON_KEY;
   if (!url || !anon) return json(500, { error: 'Falta la configuración de Supabase en el servidor.' });
   if (!dep.anthropic && !process.env.ANTHROPIC_API_KEY) return json(503, { error: 'La redacción con IA no está configurada (falta ANTHROPIC_API_KEY en Vercel).' });
 
