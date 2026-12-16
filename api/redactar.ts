@@ -78,14 +78,21 @@ export async function manejar(request: Request, dep: Dependencias): Promise<Resp
   const inicio = new Date().toISOString();
   await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'pendiente', generado_en: inicio, intentos, error: undefined } }));
 
-  let respuesta: unknown;
-  try {
-    respuesta = await llamarModelo(dep.anthropic ?? new Anthropic({ timeout: 110_000, maxRetries: 1 }), mensajeUsuario(contenido, ctx, pedidas));
-  } catch (e) {
-    const motivo = describir(e);
+  // Dos llamadas en paralelo: "Qué se dijo de cada figura" (la más larga) por un lado y el resto por otro, para no pasar el límite de tiempo.
+  const cliente = dep.anthropic ?? new Anthropic({ timeout: 105_000, maxRetries: 0 });
+  const objetivo = seccionesIa(contenido, pedidas).map((s) => s.id);
+  const grupos = [objetivo.filter((id) => id !== 'figuras'), objetivo.filter((id) => id === 'figuras')].filter((g) => g.length);
+  const resultados = await Promise.allSettled(grupos.map((g) => {
+    const ctxGrupo = g.includes('figuras') ? ctx : { ...ctx, figuras: undefined, ventana: undefined };
+    return llamarModelo(cliente, mensajeUsuario(contenido, ctxGrupo, g), g.includes('figuras') ? 'low' : 'medium');
+  }));
+  const fallos = resultados.flatMap((r) => (r.status === 'rejected' ? [describir(r.reason)] : []));
+  if (fallos.length === resultados.length) {
+    const motivo = fallos[0];
     await guardar(sb, envioId, (c) => ({ ...c, redaccion: { ...c.redaccion, estado: 'fallo', error: motivo, intentos, metodo: undefined } }));
     return json(502, { error: `La IA no pudo redactar: ${motivo}` });
   }
+  const respuesta = { secciones: resultados.flatMap((r) => (r.status === 'fulfilled' ? ((r.value as { secciones?: unknown[] })?.secciones ?? []) : [])) };
 
   // Se aplica sobre la copia más reciente del envío: si alguien editó otra sección mientras tanto, no se pisa.
   let avisos: string[] = [];
@@ -93,13 +100,14 @@ export async function manejar(request: Request, dep: Dependencias): Promise<Resp
     const r = aplicarBorrador(c, ctx, respuesta, ids);
     avisos = r.avisos;
     const cal = calidad(ctx);
-    return { ...r.contenido, redaccion: { estado: 'lista', modelo: MODELO, generado_en: new Date().toISOString(), intentos, metodo: lineaMetodo(ctx.metodo), avisos: cal.avisos } };
+    const avisosIa = fallos.map((f) => `Una parte del análisis no se pudo redactar (${f}). Usa "Redactar de nuevo" en las secciones vacías.`);
+    return { ...r.contenido, redaccion: { estado: 'lista', modelo: MODELO, generado_en: new Date().toISOString(), intentos, metodo: lineaMetodo(ctx.metodo), avisos: [...avisosIa, ...cal.avisos] } };
   });
   if (!final) return json(409, { error: 'El envío cambió de estado mientras se redactaba.' });
   return json(200, { contenido: final, avisos });
 }
 
-async function llamarModelo(cliente: Pick<Anthropic, 'beta'>, mensaje: string): Promise<unknown> {
+async function llamarModelo(cliente: Pick<Anthropic, 'beta'>, mensaje: string, effort: 'low' | 'medium'): Promise<unknown> {
   const r = await cliente.beta.messages.create({
     model: MODELO,
     max_tokens: 16000,
@@ -107,7 +115,7 @@ async function llamarModelo(cliente: Pick<Anthropic, 'beta'>, mensaje: string): 
     fallbacks: 'default',
     system: SISTEMA,
     messages: [{ role: 'user', content: mensaje }],
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: ESQUEMA as unknown as Record<string, unknown> } },
+    output_config: { effort, format: { type: 'json_schema', schema: ESQUEMA as unknown as Record<string, unknown> } },
   });
   if (r.stop_reason === 'refusal') throw new Error('el modelo se negó a redactar este contenido');
   if (r.stop_reason === 'max_tokens') throw new Error('la respuesta quedó cortada');
