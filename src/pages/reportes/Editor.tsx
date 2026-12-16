@@ -127,7 +127,7 @@ export function Editor({ reporte, plantilla, plantillas, reportes, personas, eve
   const proximosEventos = eventos.filter((e) => e.estado !== 'Cancelado' && e.fecha_inicio && e.fecha_inicio > hoy);
   const eventoAuto = datos.datos?.evento ?? (form.tipo === 'Post-evento' ? eventoPorDefecto(eventos, hoy) : null);
 
-  async function guardar() {
+  async function guardar(redactarDespues = false) {
     setGuardando(true);
     try {
       const prog = !reporte || reporte.frecuencia !== form.frecuencia || (reporte.hora ?? '') !== form.hora || (reporte.extra?.dia ?? 'lunes') !== form.dia;
@@ -150,7 +150,8 @@ export function Editor({ reporte, plantilla, plantillas, reportes, personas, eve
       if (prog) fila.proximo_envio = proximoEnvio(form.frecuencia, hora, form.dia, hoy, zona, evProx?.fecha_fin ?? evProx?.fecha_inicio);
       if (reporte) {
         await db.cambiar('reportes', reporte.id, fila);
-        aviso('Cambios guardados.');
+        if (redactarDespues) await enviarAhora({ ...reporte, ...fila } as Reporte);
+        else aviso('Cambios guardados.');
       } else {
         const r = await db.crear<Reporte>('reportes', {
           ...fila, campana_id: cid, formato: 'PDF', estado: 'Activo', plantilla_id: plantilla?.id ?? null,
@@ -158,8 +159,8 @@ export function Editor({ reporte, plantilla, plantillas, reportes, personas, eve
         });
         // Contador de usos: suma atómica en la base (usar_plantilla), sin leer y reescribir. Si falla, el reporte ya quedó creado.
         if (plantilla) await db.rpc<number>('usar_plantilla', { p_plantilla: plantilla.id }).then(() => avisar('reporte_plantillas')).catch(() => {});
-        aviso(`Reporte "${r.nombre}" creado.`);
-        abrir(r.id);
+        if (redactarDespues) await enviarAhora(r);
+        else { aviso(`Reporte "${r.nombre}" creado.`); abrir(r.id); }
       }
     } catch (e) {
       aviso(e instanceof Error ? e.message : String(e));
@@ -220,23 +221,17 @@ export function Editor({ reporte, plantilla, plantillas, reportes, personas, eve
             isDisabled={!contenido || !pags.length}
             onClick={pdf}
           />
-          {!ro && reporte ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              label={etiquetaRedactar(reporte)}
-              isDisabled={sucio || !!ocupado}
-              onClick={() => enviarAhora(reporte)}
-            />
+          {!ro && (nuevo || sucio) ? (
+            <Button variant="ghost" size="sm" label={nuevo ? 'Solo crear' : 'Solo guardar'} isDisabled={guardando || !!ocupado} onClick={() => guardar()} />
           ) : null}
           {!ro ? (
             <span className="wana-primary-btn">
               <Button
                 variant="primary"
                 size="sm"
-                label={guardando ? 'Guardando…' : nuevo ? 'Crear reporte' : 'Guardar cambios'}
-                isDisabled={guardando || (!nuevo && !sucio)}
-                onClick={guardar}
+                label={guardando ? 'Guardando…' : nuevo ? 'Crear y redactar' : sucio ? 'Guardar y redactar' : reporte ? etiquetaRedactar(reporte) : 'Redactar ahora'}
+                isDisabled={guardando || !!ocupado}
+                onClick={() => (nuevo || sucio || !reporte ? guardar(true) : enviarAhora(reporte))}
               />
             </span>
           ) : null}
