@@ -3,56 +3,25 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .models import CARACAS_TZ, CampaignContext
 from .supabase_client import SupabaseClient
-from .text_utils import impacto_de_fila
 
-MEDIA_CANALES = {"Medio digital", "Radio", "Televisión"}
-
-
-def _parse_iso_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    raw = value.strip()
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        try:
-            d = date.fromisoformat(raw[:10])
-            return datetime.combine(d, time.min, tzinfo=CARACAS_TZ).astimezone(timezone.utc)
-        except ValueError:
-            return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+SENT_KEYS = {"Favorable": "fav", "Neutral": "neu", "Desfavorable": "desf"}
 
 
-def _effective_sentiment(row: dict[str, Any], fallback: str = "Neutral") -> str:
-    val = row.get("sentimiento_manual") or row.get("sentimiento") or fallback
-    return val if val in ("Favorable", "Neutral", "Desfavorable") else "Neutral"
-
-
-def _is_media_mention(mention: dict[str, Any]) -> bool:
-    if mention.get("canal") in MEDIA_CANALES:
-        return True
-    fuente_tipo = (mention.get("fuente_tipo") or "").lower()
-    return any(tok in fuente_tipo for tok in ("medio", "prensa", "radio", "televisi", "diario", "portal"))
-
-
-def _impacto(m: dict[str, Any]) -> int:
-    """Stored impact, or computed from the row's metrics when the column is still empty."""
-    val = m.get("impacto")
-    if val is not None:
-        try:
-            return max(1, int(val))
-        except (TypeError, ValueError):
-            pass
-    return impacto_de_fila(m)
+def load_rollup(sb: SupabaseClient, ctx: CampaignContext, now: datetime, period_days: int = 30) -> dict:
+    """One grouped, campaign-scoped snapshot shared by totals and breakdowns."""
+    data = sb.rpc("resumen_ingesta", {
+        "p_campana": ctx.campana_id,
+        "p_desde": (now - timedelta(days=period_days)).isoformat(),
+    })
+    for key in ("menciones", "figuras", "medios", "eventos", "participantes"):
+        if not isinstance(data, dict) or not isinstance(data.get(key), list):
+            raise ValueError(f"Invalid resumen_ingesta response: missing {key}")
+    return data
 
 
 def _compute_riesgo(total: float, desf_pct: int, high_neg: float, media_neg: float) -> tuple[int, str]:
@@ -101,64 +70,31 @@ def _select_all(
 
 
 def _recompute_eventos(
-    sb: Any,
-    ctx: CampaignContext,
-    mf_by_mention: dict[str, list[dict[str, Any]]],
+    sb: SupabaseClient, ctx: CampaignContext, groups: dict,
 ) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
-    """Event totals and per-participant results from every processed mention tagged to the event.
-
-    Not limited to the rollup window: an event keeps its numbers after 30 days.
-    Events with no ingested mention keep whatever they had (seeded or typed by hand).
-    """
-    rows = _select_all(
-        sb,
-        "menciones",
-        {"campana_id": f"eq.{ctx.campana_id}", "estado": "eq.Procesada", "evento_id": "not.is.null"},
-        fallback_limit=20000,
-    )
+    """All-time event totals. Preserve seeded events with no processed mentions."""
     eventos_by_id = {e["id"]: e for e in ctx.eventos if e.get("id")}
     acc: dict[str, dict[str, Any]] = {}
-    for m in rows:
-        eid = m.get("evento_id")
-        if not eid or eid not in eventos_by_id or m.get("estado") != "Procesada":
+    for row in groups["eventos"]:
+        eid = row["evento_id"]
+        if eid not in eventos_by_id:
             continue
-        pub = _parse_iso_datetime(m.get("publicada_en"))
-        ev = eventos_by_id[eid]
-        a = acc.setdefault(
-            eid,
-            {"n": 0, "antes": 0, "durante": 0, "despues": 0, "alcance": 0, "imp": 0,
-             "imp_fav": 0, "imp_neu": 0, "imp_desf": 0, "figs": defaultdict(lambda: {"n": 0, "imp": 0, "fav": 0, "neu": 0, "desf": 0})},
-        )
-        imp = _impacto(m)
-        sent = _effective_sentiment(m)
-        a["n"] += 1
-        a["imp"] += imp
-        a["alcance"] += int(m.get("alcance") or 0)
-        a["imp_fav" if sent == "Favorable" else "imp_desf" if sent == "Desfavorable" else "imp_neu"] += imp
-        ini = _parse_iso_datetime(ev.get("fecha_inicio"))
-        fin = _parse_iso_datetime(ev.get("fecha_fin") or ev.get("fecha_inicio"))
-        if pub is not None and ini is not None and fin is not None:
-            if pub < ini:
-                a["antes"] += 1
-            elif pub < fin + timedelta(days=1):
-                a["durante"] += 1
-            else:
-                a["despues"] += 1
-        atribs: list[tuple[str, str]] = []
-        mid = m.get("id")
-        if mid and mid in mf_by_mention:
-            seen: set[str] = set()
-            for mf in mf_by_mention[mid]:
-                if mf["figura_id"] not in seen:
-                    seen.add(mf["figura_id"])
-                    atribs.append((mf["figura_id"], _effective_sentiment(mf, fallback=sent)))
-        elif m.get("figura_id"):
-            atribs.append((m["figura_id"], sent))
-        for fid, fs in atribs:
-            fa = a["figs"][fid]
-            fa["n"] += 1
-            fa["imp"] += imp
-            fa["fav" if fs == "Favorable" else "desf" if fs == "Desfavorable" else "neu"] += imp
+        a = acc.setdefault(eid, {
+            "n": 0, "antes": 0, "durante": 0, "despues": 0, "alcance": 0, "imp": 0,
+            "imp_fav": 0, "imp_neu": 0, "imp_desf": 0, "figs": {},
+        })
+        for key in ("n", "antes", "durante", "despues", "alcance", "imp"):
+            a[key] += row[key]
+        a["imp_" + SENT_KEYS[row["sent"]]] += row["imp"]
+
+    for row in groups["participantes"]:
+        if row["evento_id"] not in acc:
+            continue
+        figs = acc[row["evento_id"]]["figs"]
+        fa = figs.setdefault(row["fid"], {"n": 0, "imp": 0, "fav": 0, "neu": 0, "desf": 0})
+        fa["n"] += row["n"]
+        fa["imp"] += row["imp"]
+        fa[SENT_KEYS[row["sent"]]] += row["imp"]
 
     evento_updates: list[tuple[str, dict[str, Any]]] = []
     for eid, a in acc.items():
@@ -202,42 +138,13 @@ def recompute_rollups(
     period_days: int = 30,
     dry_run: bool = False,
     now: datetime | None = None,
+    groups: dict | None = None,
 ) -> dict[str, Any]:
     """Aggregate processed menciones over the last period_days into figura_metricas, series_diarias, temas, and tema_figuras."""
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    since_utc = now_utc - timedelta(days=period_days)
     periodo = f"{period_days}d"
-
-    mentions = _select_all(
-        sb,
-        "menciones",
-        {
-            "campana_id": f"eq.{ctx.campana_id}",
-            "estado": "eq.Procesada",
-            "publicada_en": f"gte.{since_utc.isoformat()}",
-        },
-        fallback_limit=10000,
-    )
-
-    # Also filter in Python in case a mock or client didn't evaluate gte.
-    window_mentions: list[dict[str, Any]] = []
-    for m in mentions:
-        pub_dt = _parse_iso_datetime(m.get("publicada_en"))
-        if pub_dt is None or pub_dt < since_utc:
-            continue
-        window_mentions.append(m)
-
-    mf_rows = _select_all(
-        sb,
-        "mencion_figuras",
-        {"campana_id": f"eq.{ctx.campana_id}"},
-        fallback_limit=20000,
-    )
-    mf_by_mention: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for mf in mf_rows:
-        mid = mf.get("mencion_id")
-        if mid and mf.get("figura_id"):
-            mf_by_mention[mid].append(mf)
+    if groups is None:
+        groups = load_rollup(sb, ctx, now_utc, period_days)
 
     # Accumulators per figura_id.
     # Counts (fav/neu/desf) stay for the "by number of mentions" read; the imp_* sums
@@ -279,90 +186,44 @@ def recompute_rollups(
         lambda: {"menciones": 0, "fav": 0, "neu": 0, "desf": 0}
     )
 
-    def _add_daily(entidad: str, entidad_id: str, fecha_str: str, sent: str, alcance: int, imp: int) -> None:
-        bucket = daily[(entidad, entidad_id, fecha_str)]
-        bucket["menciones"] += 1
-        bucket["impacto"] += imp
-        if sent == "Favorable":
-            bucket["favorable"] += 1
-            bucket["impacto_favorable"] += imp
-        elif sent == "Desfavorable":
-            bucket["desfavorable"] += 1
-            bucket["impacto_desfavorable"] += imp
-        else:
-            bucket["neutral"] += 1
-        bucket["alcance"] += alcance
+    def _add_daily(entidad: str, entidad_id: str, row: dict) -> None:
+        bucket = daily[(entidad, entidad_id, row["fecha"])]
+        bucket["menciones"] += row["n"]
+        bucket["impacto"] += row["imp"]
+        bucket["alcance"] += row["alcance"]
+        sent = row["sent"].lower()
+        bucket[sent] += row["n"]
+        if sent != "neutral":
+            bucket["impacto_" + sent] += row["imp"]
 
-    for m in window_mentions:
-        pub_dt = _parse_iso_datetime(m.get("publicada_en"))
-        assert pub_dt is not None
-        fecha_str = pub_dt.astimezone(CARACAS_TZ).date().isoformat()
+    for row in groups["menciones"]:
+        _add_daily("campana", ctx.campana_id, row)
+        if row["tema_id"]:
+            tema_counts[row["tema_id"]] += row["n"]
+            _add_daily("tema", row["tema_id"], row)
+        if row["evento_id"]:
+            _add_daily("evento", row["evento_id"], row)
 
-        sent = _effective_sentiment(m)
-        alcance = int(m.get("alcance") or 0)
-        is_media = _is_media_mention(m)
-        is_high = m.get("importancia") == "alto"
-        imp = _impacto(m)
-
-        # Campaign-level daily series.
-        _add_daily("campana", ctx.campana_id, fecha_str, sent, alcance, imp)
-
-        # Tema-level daily series and counts.
-        tema_id = m.get("tema_id")
-        if tema_id:
-            tema_counts[tema_id] += 1
-            _add_daily("tema", tema_id, fecha_str, sent, alcance, imp)
-
-        # Evento-level daily series.
-        evento_id = m.get("evento_id")
-        if evento_id:
-            _add_daily("evento", evento_id, fecha_str, sent, alcance, imp)
-
-        # Figure attribution: prefer mencion_figuras when present, else primary figura_id.
-        mid = m.get("id")
-        attributions: list[tuple[str, str]] = []
-        if mid and mid in mf_by_mention:
-            seen_fids: set[str] = set()
-            for mf in mf_by_mention[mid]:
-                fid = mf["figura_id"]
-                if fid in seen_fids:
-                    continue
-                seen_fids.add(fid)
-                attributions.append((fid, _effective_sentiment(mf, fallback=sent)))
-        elif m.get("figura_id"):
-            attributions.append((m["figura_id"], sent))
-
-        for fid, fig_sent in attributions:
-            st = fig_stats[fid]
-            st["menciones"] += 1
-            st["alcance"] += alcance
-            st["imp"] += imp
-            if is_media:
-                st["notas_medios"] += 1
-            if fig_sent == "Favorable":
-                st["fav"] += 1
-                st["imp_fav"] += imp
-            elif fig_sent == "Desfavorable":
-                st["desf"] += 1
-                st["imp_desf"] += imp
-                if is_high:
-                    st["imp_high_neg"] += imp
-                if is_media:
-                    st["imp_media_neg"] += imp
-            else:
-                st["neu"] += 1
-                st["imp_neu"] += imp
-            _add_daily("figura", fid, fecha_str, fig_sent, alcance, imp)
-            if tema_id:
-                # Topic × figure sentiment is impact-weighted too; menciones stays a count.
-                tf_st = tema_fig_stats[(tema_id, fid)]
-                tf_st["menciones"] += 1
-                if fig_sent == "Favorable":
-                    tf_st["fav"] += imp
-                elif fig_sent == "Desfavorable":
-                    tf_st["desf"] += imp
-                else:
-                    tf_st["neu"] += imp
+    for row in groups["figuras"]:
+        fid = row["fid"]
+        st = fig_stats[fid]
+        key = SENT_KEYS[row["sent"]]
+        st["menciones"] += row["n"]
+        st["alcance"] += row["alcance"]
+        st["imp"] += row["imp"]
+        st[key] += row["n"]
+        st["imp_" + key] += row["imp"]
+        if row["medio"]:
+            st["notas_medios"] += row["n"]
+        if key == "desf":
+            st["imp_high_neg"] += row["imp_alto"]
+            if row["medio"]:
+                st["imp_media_neg"] += row["imp"]
+        _add_daily("figura", fid, row)
+        if row["tema_id"]:
+            tf = tema_fig_stats[(row["tema_id"], fid)]
+            tf["menciones"] += row["n"]
+            tf[key] += row["imp"]
 
     # Ensure every campaign figure gets a metric row (even if 0 mentions).
     all_figura_ids = [f["id"] for f in ctx.figuras if f.get("id")]
@@ -480,7 +341,7 @@ def recompute_rollups(
                 }
             )
 
-    evento_updates, participante_updates = _recompute_eventos(sb, ctx, mf_by_mention)
+    evento_updates, participante_updates = _recompute_eventos(sb, ctx, groups)
 
     temas_updated = 0
     if not dry_run:
@@ -502,7 +363,7 @@ def recompute_rollups(
                 )
         if hasattr(sb, "update"):
             for tid, patch in tema_updates:
-                sb.update("temas", {"id": f"eq.{tid}"}, patch)
+                sb.update("temas", {"id": f"eq.{tid}", "campana_id": f"eq.{ctx.campana_id}"}, patch)
                 temas_updated += 1
         if tema_figuras_rows:
             for i in range(0, len(tema_figuras_rows), 50):
@@ -514,9 +375,9 @@ def recompute_rollups(
                 )
         if hasattr(sb, "update"):
             for eid, patch in evento_updates:
-                sb.update("eventos", {"id": f"eq.{eid}"}, patch)
+                sb.update("eventos", {"id": f"eq.{eid}", "campana_id": f"eq.{ctx.campana_id}"}, patch)
             for pid, patch in participante_updates:
-                sb.update("evento_participantes", {"id": f"eq.{pid}"}, patch)
+                sb.update("evento_participantes", {"id": f"eq.{pid}", "campana_id": f"eq.{ctx.campana_id}"}, patch)
         if hasattr(sb, "update"):
             ini_ccs = hoy_ccs - timedelta(days=max(0, period_days - 1))
             sb.update(
@@ -528,7 +389,7 @@ def recompute_rollups(
     return {
         "campana_id": ctx.campana_id,
         "periodo": periodo,
-        "mentions_aggregated": len(window_mentions),
+        "mentions_aggregated": sum(r["n"] for r in groups["menciones"]),
         "figura_metricas_upserted": 0 if dry_run else len(figura_metricas_rows),
         "series_diarias_upserted": 0 if dry_run else len(series_rows),
         "temas_updated": 0 if dry_run else temas_updated,
@@ -548,29 +409,28 @@ if __name__ == "__main__":
         def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
             self.tables = {k: [dict(r) for r in v] for k, v in tables.items()}
 
-        def select(
-            self,
-            table: str,
-            filters: dict[str, str] | None = None,
-            select: str = "*",
-            limit: int | None = None,
-        ) -> list[dict[str, Any]]:
-            rows = list(self.tables.get(table, []))
-            for col, expr in (filters or {}).items():
-                if expr.startswith("eq."):
-                    val = expr[3:]
-                    rows = [r for r in rows if str(r.get(col)) == val]
-                elif expr.startswith("gte."):
-                    bound = _parse_iso_datetime(expr[4:])
-                    rows = [
-                        r
-                        for r in rows
-                        if bound is None
-                        or (_parse_iso_datetime(r.get(col)) is not None and _parse_iso_datetime(r.get(col)) >= bound)  # type: ignore[operator]
-                    ]
-            if limit is not None:
-                rows = rows[:limit]
-            return [dict(r) for r in rows]
+        def select(self, table, filters, **kwargs):
+            return self.tables[table]
+
+        def rpc(self, name, args):
+            assert name == "resumen_ingesta"
+            assert args == {"p_campana": "camp-1", "p_desde": "2026-10-31T15:00:00+00:00"}
+            def group(day, sent, imp, tema=None, event=None, **kwargs):
+                return dict(fecha=day, sent=sent, imp=imp, alcance=imp, n=1,
+                            tema_id=tema, evento_id=event, medio=False, imp_alto=0, **kwargs)
+            a = group("2026-11-29", "Favorable", 50000, "tema-econ", "ev-mitin")
+            b = group("2026-11-29", "Desfavorable", 20000, "tema-econ")
+            c = group("2026-11-28", "Neutral", 3000, event="ev-mitin")
+            d = group("2026-11-20", "Neutral", 1000, "tema-econ")
+            return {
+                "menciones": [a, b, c, d],
+                "figuras": [dict(a, fid="fig-mcm"), dict(a, fid="fig-dr", sent="Desfavorable", imp_alto=50000),
+                            dict(b, fid="fig-dr", medio=True, imp_alto=20000), dict(c, fid="fig-mcm", medio=True)],
+                "medios": [],
+                "eventos": [dict(a, antes=0, durante=1, despues=0), dict(c, antes=1, durante=0, despues=0)],
+                "participantes": [dict(a, fid="fig-mcm"), dict(a, fid="fig-dr", sent="Desfavorable"),
+                                   dict(c, fid="fig-mcm")],
+            }
 
         def upsert(
             self,
@@ -632,92 +492,6 @@ if __name__ == "__main__":
 
     mock_sb = _MockSupabase(
         {
-            "menciones": [
-                {
-                    "id": "m-1",
-                    "campana_id": "camp-1",
-                    "canal": "X",
-                    "fuente_tipo": "Red social",
-                    "publicada_en": "2026-11-29T15:00:00+00:00",
-                    "figura_id": "fig-mcm",
-                    "tema_id": "tema-econ",
-                    "evento_id": "ev-mitin",
-                    "sentimiento": "Desfavorable",
-                    "sentimiento_manual": "Favorable",  # manual override must win
-                    "importancia": "alto",
-                    "alcance": 50000,
-                    "estado": "Procesada",
-                },
-                {
-                    "id": "m-2",
-                    "campana_id": "camp-1",
-                    "canal": "Medio digital",
-                    "fuente_tipo": "Medio digital",
-                    "publicada_en": "2026-11-29T18:00:00+00:00",
-                    "figura_id": "fig-dr",
-                    "tema_id": "tema-econ",
-                    "evento_id": None,
-                    "sentimiento": "Desfavorable",
-                    "sentimiento_manual": None,
-                    "importancia": "alto",
-                    "alcance": 20000,
-                    "estado": "Procesada",
-                },
-                {
-                    "id": "m-3",
-                    "campana_id": "camp-1",
-                    "canal": "Radio",
-                    "fuente_tipo": "Radio",
-                    "publicada_en": "2026-11-28T14:00:00+00:00",
-                    "figura_id": "fig-mcm",
-                    "tema_id": None,
-                    "evento_id": "ev-mitin",
-                    "sentimiento": "Neutral",
-                    "sentimiento_manual": None,
-                    "importancia": "bajo",
-                    "alcance": 3000,
-                    "estado": "Procesada",
-                },
-                {
-                    "id": "m-4-prev7d",
-                    "campana_id": "camp-1",
-                    "canal": "X",
-                    "fuente_tipo": "Red social",
-                    "publicada_en": "2026-11-20T15:00:00+00:00",  # previous 7d window
-                    "figura_id": None,
-                    "tema_id": "tema-econ",
-                    "evento_id": None,
-                    "sentimiento": "Neutral",
-                    "sentimiento_manual": None,
-                    "importancia": "bajo",
-                    "alcance": 1000,
-                    "estado": "Procesada",
-                },
-                {
-                    "id": "m-old",
-                    "campana_id": "camp-1",
-                    "canal": "X",
-                    "fuente_tipo": "Red social",
-                    "publicada_en": "2026-09-01T12:00:00+00:00",  # outside 30d window
-                    "figura_id": "fig-mcm",
-                    "sentimiento": "Desfavorable",
-                    "alcance": 99999,
-                    "estado": "Procesada",
-                },
-                {
-                    "id": "m-pending",
-                    "campana_id": "camp-1",
-                    "canal": "X",
-                    "publicada_en": "2026-11-29T12:00:00+00:00",
-                    "figura_id": "fig-mcm",
-                    "sentimiento": "Desfavorable",
-                    "estado": "Por procesar",  # must be ignored
-                },
-            ],
-            "mencion_figuras": [
-                {"campana_id": "camp-1", "mencion_id": "m-1", "figura_id": "fig-mcm", "sentimiento": "Desfavorable", "sentimiento_manual": "Favorable"},
-                {"campana_id": "camp-1", "mencion_id": "m-1", "figura_id": "fig-dr", "sentimiento": "Desfavorable", "sentimiento_manual": None},
-            ],
             "campanas": [
                 {
                     "id": "camp-1",

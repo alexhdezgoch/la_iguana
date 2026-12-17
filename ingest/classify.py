@@ -918,12 +918,7 @@ def classify_pending_mentions(
     limit: int | None = None,
 ) -> dict[str, Any]:
     """Classify all pending ('Por procesar') mentions for a campaign."""
-    filters = {"campana_id": f"eq.{ctx.campana_id}", "estado": "eq.Por procesar"}
-    if hasattr(sb, "select_all"):
-        max_rows = limit if (limit is not None and limit > 0) else 50000
-        pending = sb.select_all("menciones", params=filters, max_rows=max_rows)
-    else:
-        pending = sb.select("menciones", filters, limit=limit if (limit is not None and limit > 0) else None)
+    pending = sb.pending_mentions(campana_id=ctx.campana_id, limit=limit)
     summary: dict[str, Any] = {
         "campana_id": ctx.campana_id,
         "pending": len(pending),
@@ -1108,6 +1103,9 @@ if __name__ == "__main__":
     class _MockSupabase:
         def __init__(self, tables: dict[str, list[dict[str, Any]]]) -> None:
             self.tables = {k: [dict(r) for r in v] for k, v in tables.items()}
+
+        def pending_mentions(self, campana_id, limit=None):
+            return self.select("menciones", {"campana_id": f"eq.{campana_id}", "estado": "eq.Por procesar"}, limit=limit)
 
         def select(
             self,
