@@ -9,7 +9,8 @@ set client_min_messages = warning;
 --       admin   (rol_org 'admin')   da de alta y desactiva a la gente de su espacio y les manda su enlace de acceso.
 --       usuario (rol_org 'miembro') solo ve.
 --     Ambos ven todas las campañas de su espacio como Cliente (sin notas internas ni borradores sin revisar).
---     Las campañas las crea el equipo de Wana. Wana puede dar a alguien del cliente un rol mayor en una campaña (Equipo).
+--     El admin del cliente puede crear campañas en su espacio (queda como Administración de las que crea); el usuario no.
+--     Wana puede dar a alguien del cliente un rol mayor en una campaña (Equipo).
 -- Una cuenta puede tener una persona en varios espacios (una por espacio). El espacio en que trabaja está en
 -- espacio_actual; todas las reglas de acceso miran solo ese espacio, así que cambiar de espacio cambia todo lo que se ve.
 
@@ -153,7 +154,7 @@ language sql stable security definer set search_path = public as $$
     'org', to_jsonb(o),
     'admin_plataforma', public.es_admin_plataforma(),
     'admin_total', o.es_plataforma and p.rol_org = 'admin' or coalesce((p.extra->>'plataforma')::boolean, false),
-    'crea_campanas', p.rol_org in ('admin','miembro') and (o.es_plataforma or public.es_admin_plataforma()),
+    'crea_campanas', p.rol_org = 'admin' or (p.rol_org = 'miembro' and (o.es_plataforma or public.es_admin_plataforma())),
     'espacios', coalesce((
       select jsonb_agg(jsonb_build_object('id', x.id, 'nombre', x.nombre, 'iniciales', x.iniciales, 'es_plataforma', x.es_plataforma)
         order by x.es_plataforma desc, x.nombre)
@@ -248,15 +249,16 @@ language sql stable security definer set search_path = public as $$
   order by o.es_plataforma desc, o.creada_en desc;
 $$;
 
--- ---------- campañas: en espacios de cliente las crea el equipo de Wana ----------
+-- ---------- campañas: en espacios de cliente las crean el equipo de Wana y el admin del cliente (el usuario no) ----------
 -- Sin security definer: current_user debe ser el rol de quien llama.
 create or replace function public.campana_la_crea_wana() returns trigger
 language plpgsql set search_path = public as $$
 begin
   if current_user in ('authenticated', 'anon')
     and not exists (select 1 from public.organizaciones where id = new.org_id and es_plataforma)
-    and not public.es_admin_plataforma() then
-    raise exception 'Las campañas de este espacio las configura el equipo de Wana' using errcode = '42501';
+    and not public.es_admin_plataforma()
+    and new.org_id not in (select public.orgs_admin()) then
+    raise exception 'Solo la administración del espacio crea campañas' using errcode = '42501';
   end if;
   return new;
 end;
@@ -265,8 +267,9 @@ $$;
 create or replace function public.revisar_alta_campana(p_org text) returns void
 language plpgsql stable security definer set search_path = public as $$
 begin
-  if not exists (select 1 from public.organizaciones where id = p_org and es_plataforma) and not public.es_admin_plataforma() then
-    raise exception 'Las campañas de este espacio las configura el equipo de Wana' using errcode = '42501';
+  if not exists (select 1 from public.organizaciones where id = p_org and es_plataforma) and not public.es_admin_plataforma()
+    and p_org not in (select public.orgs_admin()) then
+    raise exception 'Solo la administración del espacio crea campañas' using errcode = '42501';
   end if;
 end;
 $$;

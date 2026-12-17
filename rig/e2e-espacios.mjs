@@ -59,7 +59,7 @@ await c.waitForTimeout(1000);
 ok(await c.getByRole('link', { name: 'Espacios de clientes' }).count() === 0, 'admin del cliente no ve "Espacios de clientes"');
 ok(await c.locator('.espacio-sw').count() === 0, 'admin del cliente no ve selector de espacio');
 await c.goto(base + '/nueva-campana', { waitUntil: 'networkidle' });
-ok(new URL(c.url()).pathname === '/', 'admin del cliente no entra a Nueva campaña');
+ok(new URL(c.url()).pathname === '/nueva-campana', 'admin del cliente puede crear campañas');
 await c.goto(base + '/configuracion?tab=terminos', { waitUntil: 'networkidle' });
 ok(await c.getByText('Términos y cuentas').count() === 0, 'admin del cliente no ve Términos y cuentas');
 ok(await c.getByRole('button', { name: 'Agregar persona' }).count() === 1, 'admin del cliente puede agregar personas');

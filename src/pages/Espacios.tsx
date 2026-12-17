@@ -114,8 +114,8 @@ export default function Espacios() {
                 <TextInput size="sm" type="email" label="Correo de quien administra" width="100%" value={adminEmail} onChange={setAdminEmail} placeholder="lucia@cliente.com" />
               </div>
               <p className="cfg-note">
-                Se crea vacío: entra al espacio para crear sus campañas y figuras. Quien administra del lado del cliente agrega y quita a su gente
-                y ve todas las campañas del espacio como cliente (reportes aprobados, sin notas internas ni borradores).
+                Se crea vacío: entra al espacio para crear sus campañas y figuras, o deja que su administración las cree. Quien administra del lado del cliente
+                agrega y quita a su gente y crea campañas; el resto ve todas las campañas del espacio como cliente (reportes aprobados, sin notas internas ni borradores).
               </p>
               {error ? <p className="cfg-err" role="alert">{error}</p> : null}
               <div className="cfg-form-acts">

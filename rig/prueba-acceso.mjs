@@ -373,8 +373,15 @@ await espera('[15] admin maestro crea campañas en el espacio del cliente', 'adm
   const id = (await c.query(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Para el cliente"}}') id`)).rows[0].id;
   return uno(`select org_id from campanas where id = $1`, [id])(c);
 }, vale('otra-org'), AJENA);
-await espera('[15] admin del cliente no crea campañas', 'ajeno', uno(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Mía"}}')`), rechaza, AJENA);
-await espera('[15] admin del cliente tampoco inserta campañas directo', 'ajeno', afecta(`insert into campanas (org_id, nombre) values ('otra-org', 'x')`), rechaza, AJENA);
+await espera('[15] admin del cliente crea campañas en su espacio y las administra', 'ajeno', async (c) => {
+  const id = (await c.query(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Mía"}}') id`)).rows[0].id;
+  return uno(`select mi_rol($1)`, [id])(c);
+}, vale('Administración'), AJENA);
+await espera('[15] admin del cliente no crea campañas en el espacio de Wana', 'ajeno', uno(`select crear_campana('{"org_id":"brujula","campana":{"nombre":"Mía"}}')`), rechaza, AJENA);
+await espera('[15] usuario del cliente no crea campañas', 'usuario', uno(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Mía"}}')`), rechaza, CLIENTE_USR);
+await espera('[15] nadie del cliente inserta campañas directo', 'ajeno', afecta(`insert into campanas (org_id, nombre) values ('otra-org', 'x')`), rechaza, AJENA);
+await espera('[15] usuario del cliente no ve la opción de crear campañas', 'usuario', ctx('crea_campanas'), vale('false'), CLIENTE_USR);
+await espera('[15] admin del cliente sí la ve', 'ajeno', ctx('crea_campanas'), vale('true'));
 await espera('[15] admin del cliente ve su campaña como Cliente', 'ajeno', uno(`select mi_rol('camp-ajena')`), vale('Cliente'), AJENA);
 await espera('[15] usuario del cliente ve su campaña como Cliente', 'usuario', uno(`select mi_rol('camp-ajena')`), vale('Cliente'), CLIENTE_USR);
 await espera('[15] usuario del cliente no ve nada de Wana', 'usuario', cuenta(`select 1 from campanas where org_id = 'brujula' union all select 1 from figuras where org_id = 'brujula' union all select 1 from menciones`), n(0), CLIENTE_USR);

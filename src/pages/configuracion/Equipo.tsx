@@ -374,7 +374,7 @@ export function Equipo() {
           <p className="cfg-note">
             Después de guardarla, usa "Copiar enlace de acceso" en su fila y pégalo en tu correo: al abrirlo crea su contraseña y entra.
             {espacioCliente
-              ? ' Todas las personas del espacio ven sus campañas como cliente. Administrador además agrega y quita personas.'
+              ? ' Todas las personas del espacio ven sus campañas como cliente. Administrador además agrega y quita personas y crea campañas.'
               : rolOrg === 'admin' ? ' Las cuentas con rol de administración acceden a todas las campañas de la organización.' : ''}
           </p>
 
