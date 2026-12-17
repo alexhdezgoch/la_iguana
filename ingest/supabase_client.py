@@ -79,19 +79,35 @@ class SupabaseClient:
         max_rows: int = 50000,
         select: str = "*",
     ) -> list[dict[str, Any]]:
-        """Paginate through PostgREST GET responses beyond the 1,000-row cap."""
+        """Paginate through PostgREST GET responses beyond the 1,000-row cap.
+
+        Without an explicit "order", pages walk the primary key (id > last id): every page is a
+        short index range. OFFSET pages re-scan everything before them, and on menciones (40k+
+        rows) the deep pages hit Postgres' statement timeout (Dec 17 2026).
+        """
         if page_size <= 0 or max_rows <= 0:
             return []
         base_params: dict[str, str] = {"select": select}
         if params:
             base_params.update(params)
+        keyset = "order" not in base_params and "id" not in base_params
+        if keyset:
+            cols = [c.strip() for c in select.split(",")]
+            if "*" not in cols and "id" not in cols:
+                base_params["select"] = select + ",id"
+            base_params["order"] = "id.asc"
         rows: list[dict[str, Any]] = []
         offset = 0
+        last_id: str | None = None
         while len(rows) < max_rows:
             batch_limit = min(page_size, max_rows - len(rows))
             page_params = dict(base_params)
             page_params["limit"] = str(batch_limit)
-            page_params["offset"] = str(offset)
+            if keyset:
+                if last_id is not None:
+                    page_params["id"] = f"gt.{last_id}"
+            else:
+                page_params["offset"] = str(offset)
             res = self._request("GET", table, params=page_params)
             page = res if isinstance(res, list) else []
             if not page:
@@ -100,6 +116,8 @@ class SupabaseClient:
             if len(page) < batch_limit:
                 break
             offset += len(page)
+            if keyset:
+                last_id = str(page[-1].get("id"))
         return rows
 
     def insert(self, table: str, rows: list[dict[str, Any]] | dict[str, Any], returning: bool = True) -> list[dict[str, Any]]:

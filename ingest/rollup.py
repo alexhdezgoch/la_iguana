@@ -89,15 +89,19 @@ def _sentiment_percentages(fav: float, neu: float, desf: float) -> tuple[int, in
     return fav_pct, neu_pct, desf_pct, fav_pct - desf_pct
 
 
+MENCION_COLS = "id,publicada_en,estado,canal,fuente_tipo,figura_id,tema_id,evento_id,sentimiento,sentimiento_manual,impacto,importancia,alcance"
+
+
 def _select_all(
     sb: Any,
     table: str,
     filters: dict[str, str],
     fallback_limit: int = 10000,
+    select: str = "*",
 ) -> list[dict[str, Any]]:
     if hasattr(sb, "select_all"):
-        return sb.select_all(table, filters)
-    return sb.select(table, filters, limit=fallback_limit)
+        return sb.select_all(table, filters, select=select)
+    return sb.select(table, filters, select=select, limit=fallback_limit)
 
 
 def _recompute_eventos(
@@ -114,6 +118,7 @@ def _recompute_eventos(
         sb,
         "menciones",
         {"campana_id": f"eq.{ctx.campana_id}", "estado": "eq.Procesada", "evento_id": "not.is.null"},
+        select=MENCION_COLS,
         fallback_limit=20000,
     )
     eventos_by_id = {e["id"]: e for e in ctx.eventos if e.get("id")}
@@ -217,6 +222,8 @@ def recompute_rollups(
             "publicada_en": f"gte.{since_utc.isoformat()}",
         },
         fallback_limit=10000,
+        # Only what the rollup reads: select=* pulled every text column of 40k+ rows.
+        select=MENCION_COLS,
     )
 
     # Also filter in Python in case a mock or client didn't evaluate gte.

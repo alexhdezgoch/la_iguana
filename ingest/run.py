@@ -114,6 +114,11 @@ def _run_errors(summary: dict[str, Any]) -> dict[str, str]:
             f"{classify['llm_errors']} of {classify.get('llm_requested', 0)} LLM calls failed. "
             f"First error: {classify.get('llm_error_sample', 'unknown')}"
         )
+    if isinstance(summary.get("insert"), dict) and "error" in summary["insert"]:
+        errors["insert"] = str(summary["insert"]["error"])
+    for step, v in (summary.get("post", {}) or {}).items():
+        if isinstance(v, dict) and "error" in v:
+            errors[f"post_{step}"] = str(v["error"])
     narrativas = summary.get("post", {}).get("narrativas", {}) or {}
     if narrativas.get("llm_error"):
         errors["llm_narrativas"] = f"Narrativa naming fell back to keywords: {narrativas['llm_error']}"
@@ -365,15 +370,27 @@ def run_pipeline(
                         "since": effective_since.isoformat(),
                     }
 
-        summary["insert"] = sb.insert_new_mentions(campana_id, collected, dry_run=dry_run)
+        try:
+            summary["insert"] = sb.insert_new_mentions(campana_id, collected, dry_run=dry_run)
+        except Exception as exc:
+            summary["insert"] = {"error": str(exc)}
 
     if not skip_post:
-        summary["post"]["classify"] = classify_pending_mentions(sb, ctx, dry_run=dry_run, use_llm=use_llm)
-        summary["post"]["narrativas"] = detect_narrativas(sb, ctx, use_llm=use_llm, dry_run=dry_run)
-        summary["post"]["rollup"] = recompute_rollups(sb, ctx, dry_run=dry_run)
-        summary["post"]["detalles"] = recompute_detalles(sb, ctx, dry_run=dry_run)
-        summary["post"]["alerts"] = evaluate_alert_rules(sb, ctx, dry_run=dry_run)
-        summary["post"]["reports"] = generate_due_reports(sb, ctx, send_email=send_email, dry_run=dry_run)
+        # Each step on its own: one failure (e.g. a statement timeout in rollup) must not skip
+        # alerts and reports, nor leave the pipeline_runs row stuck in 'running'.
+        steps: list[tuple[str, Callable[[], Any]]] = [
+            ("classify", lambda: classify_pending_mentions(sb, ctx, dry_run=dry_run, use_llm=use_llm)),
+            ("narrativas", lambda: detect_narrativas(sb, ctx, use_llm=use_llm, dry_run=dry_run)),
+            ("rollup", lambda: recompute_rollups(sb, ctx, dry_run=dry_run)),
+            ("detalles", lambda: recompute_detalles(sb, ctx, dry_run=dry_run)),
+            ("alerts", lambda: evaluate_alert_rules(sb, ctx, dry_run=dry_run)),
+            ("reports", lambda: generate_due_reports(sb, ctx, send_email=send_email, dry_run=dry_run)),
+        ]
+        for step, fn in steps:
+            try:
+                summary["post"][step] = fn()
+            except Exception as exc:
+                summary["post"][step] = {"error": str(exc)}
 
     summary["spend_usd"] = round(spend.spent_usd, 4)
     summary["spend_ledger"] = spend.ledger
