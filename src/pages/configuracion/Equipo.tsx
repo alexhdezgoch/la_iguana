@@ -26,16 +26,29 @@ const ROLES_CAMPANA: RolCampana[] = ['Administración', 'Análisis', 'Solo lectu
 const ROLES_EXTERNO: RolCampana[] = ['Solo lectura', 'Cliente'];
 const EMAIL_RE = /^[^@\s<>(),;:"]+@[^@\s<>(),;:"]+\.[a-z]{2,}$/i;
 
+// En el espacio de un cliente: dos roles. Administrador maneja a su gente; Usuario solo ve.
+const ROL_ORG_LABEL_CLIENTE: Record<RolOrg, string> = {
+  admin: 'Administrador',
+  miembro: 'Usuario',
+  externo: 'Externo',
+};
+
+const esSoporte = (p: Persona) => (p.extra as { plataforma?: boolean } | null)?.plataforma === true;
+
 function rolesPermitidos(rolOrg: RolOrg): RolCampana[] {
   return rolOrg === 'externo' ? ROLES_EXTERNO : ROLES_CAMPANA;
 }
 
 export function Equipo() {
-  const { org, persona } = useSesion();
+  const { org, persona, adminTotal } = useSesion();
   const { campanas } = useCampanas();
   const { aviso } = useAcciones();
 
   const esAdmin = persona?.rol_org === 'admin';
+  // Espacio de un cliente: la gente del cliente ve todas sus campañas como Cliente; solo el equipo de Wana asigna roles por campaña.
+  const espacioCliente = !!org && org.es_plataforma === false;
+  const asignaCampanas = esAdmin && adminTotal;
+  const etiquetas = espacioCliente ? ROL_ORG_LABEL_CLIENTE : ROL_ORG_LABEL;
 
   const personas = useTabla<PersonaEquipo>(
     'personas',
@@ -132,7 +145,7 @@ export function Equipo() {
         activa: true,
       });
 
-      if (rolOrg !== 'admin' && campanaInicialId) {
+      if (rolOrg !== 'admin' && campanaInicialId && asignaCampanas) {
         const rolValido = rolesPermitidos(rolOrg).includes(rolCampanaInicial)
           ? rolCampanaInicial
           : rolesPermitidos(rolOrg)[0];
@@ -308,13 +321,13 @@ export function Equipo() {
                 value={rolOrg}
                 onChange={(e) => cambiarRolOrgForm(e.target.value as RolOrg)}
               >
-                <option value="miembro">Miembro</option>
-                <option value="admin">Administración</option>
-                <option value="externo">Externo</option>
+                <option value="miembro">{etiquetas.miembro}</option>
+                <option value="admin">{etiquetas.admin}</option>
+                {espacioCliente ? null : <option value="externo">Externo</option>}
               </select>
             </div>
 
-            {rolOrg !== 'admin' && campanas.length > 0 ? (
+            {rolOrg !== 'admin' && campanas.length > 0 && asignaCampanas ? (
               <>
                 <div className="cfg-field">
                   <label className="cfg-label" htmlFor="cfg-camp-inicial">
@@ -360,7 +373,9 @@ export function Equipo() {
 
           <p className="cfg-note">
             Después de guardarla, usa "Copiar enlace de acceso" en su fila y pégalo en tu correo: al abrirlo crea su contraseña y entra.
-            {rolOrg === 'admin' ? ' Las cuentas con rol de administración acceden a todas las campañas de la organización.' : ''}
+            {espacioCliente
+              ? ' Todas las personas del espacio ven sus campañas como cliente. Administrador además agrega y quita personas y crea campañas.'
+              : rolOrg === 'admin' ? ' Las cuentas con rol de administración acceden a todas las campañas de la organización.' : ''}
           </p>
 
           {errorForm ? (
@@ -458,6 +473,7 @@ export function Equipo() {
                         <div className="cfg-cell-title">
                           <span className="cfg-cell-strong">{p.nombre}</span>
                           {esYo ? <span className="cfg-tag">Tú</span> : null}
+                          {esSoporte(p) ? <span className="cfg-tag">Equipo Wana</span> : null}
                           {!p.activa ? <span className="cfg-tag">Inactiva</span> : null}
                         </div>
                         <span className="cfg-cell-sub">
@@ -466,7 +482,7 @@ export function Equipo() {
                       </div>
                     </td>
 
-                    <td className="cfg-cell-val">{ROL_ORG_LABEL[p.rol_org] ?? p.rol_org}</td>
+                    <td className="cfg-cell-val">{etiquetas[p.rol_org] ?? p.rol_org}</td>
 
                     <td>
                       {!p.activa ? (
@@ -488,8 +504,10 @@ export function Equipo() {
                     </td>
 
                     <td>
-                      {p.rol_org === 'admin' ? (
+                      {p.rol_org === 'admin' && (!espacioCliente || esSoporte(p)) ? (
                         <span className="cfg-cell-sub">Todas las campañas (Administración)</span>
+                      ) : espacioCliente && p.rol_org !== 'externo' && (miembrosPorPersona.get(p.id) ?? []).length === 0 && !asignaCampanas ? (
+                        <span className="cfg-cell-sub">Todas las campañas (como cliente)</span>
                       ) : (
                         <div className="cfg-camp-list">
                           {asignaciones.length > 0 ? (
@@ -498,7 +516,7 @@ export function Equipo() {
                               const nombreCamp = camp ? corto(camp) : m.campana_id;
                               return (
                                 <div key={m.id} className="cfg-camp-item">
-                                  {esAdmin ? (
+                                  {asignaCampanas ? (
                                     <DropdownMenu
                                       button={{
                                         label: `${nombreCamp} · ${m.rol}`,
@@ -530,10 +548,10 @@ export function Equipo() {
                               );
                             })
                           ) : (
-                            <span className="cfg-cell-sub">Sin campañas asignadas</span>
+                            <span className="cfg-cell-sub">{espacioCliente && p.rol_org !== 'externo' ? 'Todas las campañas (como cliente)' : 'Sin campañas asignadas'}</span>
                           )}
 
-                          {esAdmin && disponibles.length > 0 ? (
+                          {asignaCampanas && disponibles.length > 0 ? (
                             <DropdownMenu
                               button={{
                                 label: '+ Campaña',
@@ -563,7 +581,7 @@ export function Equipo() {
                     {esAdmin ? (
                       <td className="r">
                         <div className="cfg-acts">
-                          {!esYo && p.activa && p.email ? (
+                          {!esYo && !esSoporte(p) && p.activa && p.email ? (
                             <Button
                               variant="secondary"
                               size="sm"
@@ -573,7 +591,7 @@ export function Equipo() {
                               onClick={() => void generarEnlace(p)}
                             />
                           ) : null}
-                          {!esYo ? (
+                          {!esYo && !esSoporte(p) ? (
                             <Button
                               variant="ghost"
                               size="sm"

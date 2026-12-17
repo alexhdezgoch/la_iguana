@@ -22,6 +22,7 @@ const Alertas = lazy(() => import('./pages/Alertas'));
 const Reportes = lazy(() => import('./pages/Reportes'));
 const CampanaCompacta = lazy(() => import('./pages/CampanaCompacta'));
 const Configuracion = lazy(() => import('./pages/Configuracion'));
+const Espacios = lazy(() => import('./pages/Espacios'));
 
 export type SeccionCompacta = 'resumen' | 'figuras' | 'eventos' | 'menciones' | 'temas' | 'alertas';
 
@@ -32,7 +33,7 @@ function Seccion({ nombre, children }: { nombre: SeccionCompacta; children: Reac
 }
 
 function Consola() {
-  const { cargando, usuario, org, persona, debeCrearClave } = useSesion();
+  const { cargando, usuario, org, persona, debeCrearClave, creaCampanas, adminPlataforma } = useSesion();
   // Clientes e invitados externos no administran la organización ni crean campañas.
   const interno = persona?.rol_org !== 'externo';
   if (sinConfigurar) return <div className="acceso"><div className="card"><h2>Falta configurar Supabase</h2><p className="sm">Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY.</p></div></div>;
@@ -47,7 +48,8 @@ function Consola() {
           <Routes>
             <Route element={<Layout />}>
               <Route index element={<Panorama />} />
-              <Route path="nueva-campana" element={interno ? <NuevaCampana /> : <Navigate to="/" replace />} />
+              <Route path="nueva-campana" element={creaCampanas ? <NuevaCampana /> : <Navigate to="/" replace />} />
+              <Route path="espacios" element={adminPlataforma ? <Espacios /> : <Navigate to="/" replace />} />
               <Route path="configuracion" element={interno ? <Configuracion /> : <Navigate to="/" replace />} />
               <Route path="c/:campanaId">
                 <Route index element={<Seccion nombre="resumen"><Resumen /></Seccion>} />

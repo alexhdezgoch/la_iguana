@@ -8,7 +8,9 @@ export type Severidad = 'Alta' | 'Media' | 'Baja';
 export type RolCampana = 'Administración' | 'Análisis' | 'Solo lectura' | 'Cliente';
 type N<T> = T | null;
 
-export interface Organizacion { id: string; nombre: string; iniciales: N<string> }
+export interface Organizacion { id: string; nombre: string; iniciales: N<string>; es_plataforma?: boolean }
+/** Espacio de trabajo al que puede entrar la cuenta (una organización: la de Wana o la de un cliente). */
+export interface Espacio { id: string; nombre: string; iniciales: N<string>; es_plataforma: boolean }
 export interface Persona {
   id: string; org_id: string; nombre: string; nombre_corto: N<string>; iniciales: N<string>; email: N<string>; puesto: N<string>;
   rol_org: 'admin' | 'miembro' | 'externo'; activa: boolean; extra: Json;

@@ -112,7 +112,8 @@ await espera('nadie inserta campañas directo', 'admin', afecta(`insert into cam
 await espera('analista no agrega miembros', 'analista', afecta(`insert into miembros_campana (campana_id, persona_id, rol) values ('presidenciales', 'lucia', 'Análisis')`), rechaza);
 await espera('cliente no crea figuras', 'cliente', afecta(`insert into figuras (org_id, nombre) values ('brujula', 'x')`), rechaza);
 await espera('ajeno no crea figuras en Brújula', 'ajeno', afecta(`insert into figuras (org_id, nombre) values ('brujula', 'x')`), rechaza);
-await espera('nadie escribe personas directo', 'admin', afecta(`insert into personas (org_id, nombre) values ('brujula', 'x')`), rechaza);
+await espera('quien no administra no escribe personas directo', 'analista', afecta(`insert into personas (org_id, nombre) values ('brujula', 'x')`), rechaza);
+await espera('la administración sí da de alta personas de su equipo', 'admin', afecta(`insert into personas (org_id, nombre) values ('brujula', 'x')`), n(1));
 
 // ---------- funciones ----------
 const nueva = JSON.stringify({
@@ -182,7 +183,7 @@ await espera('[2] ajeno no crea métricas ni alertas con una figura de Brújula'
   }
   return rechazos;
 }, n(4), AJENA);
-await espera('[2] ajeno no fija una figura de Brújula como propia', 'ajeno', afecta(`update campanas set figura_propia_id = 'machado' where id = 'camp-ajena'`), rechaza, AJENA);
+await espera('[2] ajeno no fija una figura de Brújula como propia', 'ajeno', afecta(`update campanas set figura_propia_id = 'machado' where id = 'camp-ajena'`), nada, AJENA);
 await espera('[2] admin no fija una figura de otro equipo como propia', 'admin', afecta(`update campanas set figura_propia_id = 'fig-ajena' where id = 'presidenciales'`), rechaza, AJENA);
 await espera('[2] ajeno no lee una figura de Brújula aunque exista un vínculo cruzado', 'ajeno', cuenta(`select 1 from figuras where id = 'machado'`), n(0),
   `${AJENA} set local session_replication_role = replica; insert into campana_figuras (campana_id, figura_id) values ('camp-ajena', 'machado'); set local session_replication_role = origin;`);
@@ -202,10 +203,10 @@ await espera('[4] al confirmar el correo, la cuenta se enlaza', 'base', async (c
   await c.query(`update auth.users set email_confirmed_at = now() where id = '00000000-0000-4000-8000-0000000000a2'`);
   return enlazadas('confirma@rig.test')(c);
 }, vale('p-confirma'), `insert into personas (id, org_id, nombre, email) values ('p-confirma', 'brujula', 'Confirma', 'confirma@rig.test')`);
-await espera('[3] mismo correo en dos equipos: se enlaza solo la persona más antigua y no falla', 'base', async (c) => {
+await espera('[3] mismo correo en dos espacios: se enlaza una persona en cada uno y no falla', 'base', async (c) => {
   await c.query(`insert into auth.users (id, email, clave, email_confirmed_at) values ('00000000-0000-4000-8000-0000000000a3', 'doble@rig.test', 'x', now())`);
   return enlazadas('doble@rig.test')(c);
-}, vale('p-doble-1'), `insert into personas (id, org_id, nombre, email, creada_en) values ('p-doble-1', 'brujula', 'Doble', 'doble@rig.test', now() - interval '1 day'), ('p-doble-2', 'otra-org', 'Doble', 'Doble@rig.test', now())`);
+}, vale('p-doble-1,p-doble-2'), `insert into personas (id, org_id, nombre, email, creada_en) values ('p-doble-1', 'brujula', 'Doble', 'doble@rig.test', now() - interval '1 day'), ('p-doble-2', 'otra-org', 'Doble', 'Doble@rig.test', now())`);
 await espera('[3] una persona ya enlazada no se reasigna a otra cuenta', 'base', async (c) => {
   await c.query(`insert into auth.users (id, email, clave, email_confirmed_at) values ('00000000-0000-4000-8000-0000000000a4', 'ANALISTA@rig.TEST', 'x', now())`);
   return uno(`select user_id::text from personas where id = 'rig-analista'`)(c);
@@ -335,6 +336,72 @@ await espera('[14] al aprobar se quitan los avisos internos', 'analista', async 
 await espera('[14] un envío ya enviado se puede tocar sin revisión', 'analista', afecta(`update reporte_envios set extra = '{}'::jsonb where id = 'pres-envio-diario-0513'`), n(1));
 await espera('[14] la ingesta tampoco crea envíos listos con análisis sin revisar', 'base', afecta(`insert into reporte_envios (campana_id, reporte_id, estado, contenido) values ('presidenciales', 'pres-rep-diario', 'Pendiente de envío', $1::jsonb)`, [sinRev]), rechaza);
 await espera('[14] un envío nuevo nace en revisión', 'base', async (c) => (await c.query(`insert into reporte_envios (campana_id, reporte_id) values ('presidenciales', 'pres-rep-diario') returning estado`)).rows[0].estado, vale('En revisión'));
+
+// ---------- [15] espacios por cliente ----------
+// brujula = espacio de Wana (rig-admin es admin maestro). otra-org = espacio de un cliente (rig-ajeno es su admin).
+const CLIENTE_USR = `${AJENA}
+  insert into personas (id, org_id, nombre, email, rol_org, user_id) values ('cli-usuario', 'otra-org', 'Usuario cliente', 'usr@cliente.test', 'miembro', '00000000-0000-4000-8000-000000000006');
+  insert into notas_internas (campana_id, entidad, entidad_id, texto) select 'camp-ajena', 'campana', 'camp-ajena', 'nota interna' where exists (select 1 from information_schema.columns where table_name = 'notas_internas' and column_name = 'entidad');`;
+U.usuario = '00000000-0000-4000-8000-000000000006';
+const ctx = (k) => uno(`select (mi_contexto()->>'${k}')`);
+await espera('[15] admin de Wana es admin maestro', 'admin', ctx('admin_plataforma'), vale('true'));
+await espera('[15] admin del cliente no es admin maestro', 'ajeno', ctx('admin_plataforma'), vale('false'));
+await espera('[15] admin maestro ve todos los espacios en el selector', 'admin', uno(`select jsonb_array_length(mi_contexto()->'espacios')`), vale(2));
+await espera('[15] admin del cliente solo ve su espacio en el selector', 'ajeno', uno(`select jsonb_array_length(mi_contexto()->'espacios')`), vale(1));
+await espera('[15] admin del cliente no crea espacios', 'ajeno', uno(`select crear_espacio('{"nombre":"X"}')`), rechaza);
+await espera('[15] admin del cliente no entra al espacio de Wana', 'ajeno', uno(`select entrar_espacio('brujula')`), rechaza);
+await espera('[15] analista de Wana (no admin) no entra a espacios ajenos', 'analista', uno(`select entrar_espacio('otra-org')`), rechaza);
+await espera('[15] admin del cliente no ve la lista de espacios', 'ajeno', cuenta(`select * from espacios_resumen()`), n(0));
+await espera('[15] admin maestro ve la lista de espacios', 'admin', cuenta(`select * from espacios_resumen()`), n(2));
+await espera('[15] crear espacio: quien lo crea queda dentro y ya no ve los datos de Wana', 'admin', async (c) => {
+  const r = (await c.query(`select crear_espacio('{"nombre":"Cliente Nuevo","admin":{"nombre":"Ana Cliente","email":"ana@nuevo.test"}}') r`)).rows[0].r;
+  const camp = (await c.query(`select count(*)::int n from campanas`)).rows[0].n;
+  const pers = (await c.query(`select string_agg(rol_org || ':' || coalesce(extra->>'plataforma','no'), ',' order by rol_org, extra->>'plataforma') s from personas where org_id = $1`, [r.org_id])).rows[0].s;
+  const fig = (await c.query(`select count(*)::int n from figuras`)).rows[0].n;
+  return `${camp}|${fig}|${pers}|${r.admin_persona_id ? 'admin' : 'sin'}`;
+}, vale('0|0|admin:true,admin:no|admin'));
+await espera('[15] admin maestro entra al espacio del cliente: ve sus campañas y no las de Wana', 'admin', async (c) => {
+  await c.query(`select entrar_espacio('otra-org')`);
+  return (await c.query(`select string_agg(id, ',' order by id) s from campanas`)).rows[0].s;
+}, vale('camp-ajena'), AJENA);
+await espera('[15] admin maestro administra la campaña del cliente', 'admin', async (c) => {
+  await c.query(`select entrar_espacio('otra-org')`);
+  return uno(`select mi_rol('camp-ajena')`)(c);
+}, vale('Administración'), AJENA);
+await espera('[15] admin maestro crea campañas en el espacio del cliente', 'admin', async (c) => {
+  await c.query(`select entrar_espacio('otra-org')`);
+  const id = (await c.query(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Para el cliente"}}') id`)).rows[0].id;
+  return uno(`select org_id from campanas where id = $1`, [id])(c);
+}, vale('otra-org'), AJENA);
+await espera('[15] admin del cliente crea campañas en su espacio y las administra', 'ajeno', async (c) => {
+  const id = (await c.query(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Mía"}}') id`)).rows[0].id;
+  return uno(`select mi_rol($1)`, [id])(c);
+}, vale('Administración'), AJENA);
+await espera('[15] admin del cliente no crea campañas en el espacio de Wana', 'ajeno', uno(`select crear_campana('{"org_id":"brujula","campana":{"nombre":"Mía"}}')`), rechaza, AJENA);
+await espera('[15] usuario del cliente no crea campañas', 'usuario', uno(`select crear_campana('{"org_id":"otra-org","campana":{"nombre":"Mía"}}')`), rechaza, CLIENTE_USR);
+await espera('[15] nadie del cliente inserta campañas directo', 'ajeno', afecta(`insert into campanas (org_id, nombre) values ('otra-org', 'x')`), rechaza, AJENA);
+await espera('[15] usuario del cliente no ve la opción de crear campañas', 'usuario', ctx('crea_campanas'), vale('false'), CLIENTE_USR);
+await espera('[15] admin del cliente sí la ve', 'ajeno', ctx('crea_campanas'), vale('true'));
+await espera('[15] admin del cliente ve su campaña como Cliente', 'ajeno', uno(`select mi_rol('camp-ajena')`), vale('Cliente'), AJENA);
+await espera('[15] usuario del cliente ve su campaña como Cliente', 'usuario', uno(`select mi_rol('camp-ajena')`), vale('Cliente'), CLIENTE_USR);
+await espera('[15] usuario del cliente no ve nada de Wana', 'usuario', cuenta(`select 1 from campanas where org_id = 'brujula' union all select 1 from figuras where org_id = 'brujula' union all select 1 from menciones`), n(0), CLIENTE_USR);
+await espera('[15] gente del cliente no lee notas internas', 'usuario', cuenta(`select 1 from notas_internas`), n(0), CLIENTE_USR);
+await espera('[15] admin del cliente da de alta gente en su espacio', 'ajeno', afecta(`insert into personas (org_id, nombre, email, rol_org) values ('otra-org', 'Nuevo', 'nuevo@cliente.test', 'miembro')`), n(1), AJENA);
+await espera('[15] admin del cliente no da de alta gente en el espacio de Wana', 'ajeno', afecta(`insert into personas (org_id, nombre) values ('brujula', 'x')`), rechaza);
+await espera('[15] usuario del cliente no da de alta gente', 'usuario', afecta(`insert into personas (org_id, nombre) values ('otra-org', 'x')`), rechaza, CLIENTE_USR);
+await espera('[15] usuario del cliente no escribe datos de la campaña', 'usuario', afecta(`insert into temas (campana_id, nombre) values ('camp-ajena', 'x')`), rechaza, CLIENTE_USR);
+await espera('[15] admin del cliente no desactiva la cuenta de soporte de Wana', 'ajeno', async (c) => afecta(`update personas set activa = false where org_id = 'otra-org' and extra->>'plataforma' = 'true'`)(c), rechaza,
+  `${AJENA} insert into personas (org_id, user_id, nombre, rol_org, extra) values ('otra-org', '${U.admin}', 'Soporte', 'admin', '{"plataforma":true}');`);
+await espera('[15] cuenta con dos espacios: por defecto el primero, y al cambiar solo ve el nuevo', 'analista', async (c) => {
+  const antes = (await c.query(`select count(*)::int n from campanas where id = 'presidenciales'`)).rows[0].n;
+  await c.query(`select entrar_espacio('otra-org')`);
+  const pres = (await c.query(`select count(*)::int n from campanas where id = 'presidenciales'`)).rows[0].n;
+  const aj = (await c.query(`select count(*)::int n from campanas where id = 'camp-ajena'`)).rows[0].n;
+  return `${antes}|${pres}|${aj}`;
+}, vale('1|0|1'), `${AJENA} insert into personas (org_id, nombre, email, rol_org) values ('otra-org', 'Analista doble', 'analista@rig.test', 'miembro');`);
+await espera('[15] una persona nueva con el correo de una cuenta existente queda enlazada', 'base', uno(`select user_id::text from personas where id = 'p-enl'`), vale(U.analista),
+  `insert into personas (id, org_id, nombre, email) values ('p-enl', 'otra-org', 'X', 'Analista@rig.test');`);
+await espera('[15] dentro del espacio del cliente, Wana no aparece en su lista de personas', 'ajeno', cuenta(`select 1 from personas where org_id = 'brujula'`), n(0));
 
 console.log(`\n${casos - fallas} de ${casos} casos pasan.`);
 await pool.end();

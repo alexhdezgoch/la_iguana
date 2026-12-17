@@ -137,7 +137,12 @@ async function rest(req, url, cuerpo, cli) {
     const args = cuerpo ?? {};
     const claves = Object.keys(args);
     const vals = claves.map((k) => (args[k] !== null && typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k]));
-    const { rows } = await cli.query(`select to_json(public.${fn}(${claves.map((k, i) => `${ident(k)} => $${i + 1}`).join(', ')}))::text as j`, vals);
+    const llamada = `public.${fn}(${claves.map((k, i) => `${ident(k)} => $${i + 1}`).join(', ')})`;
+    // Como PostgREST: una función que devuelve un conjunto (setof / returns table) responde con un arreglo.
+    const conjunto = (await cli.query(`select bool_or(proretset) as s from pg_proc where proname = $1 and pronamespace = 'public'::regnamespace`, [partes[1]])).rows[0]?.s;
+    const { rows } = await cli.query(conjunto
+      ? `select coalesce(json_agg(x), '[]')::text as j from ${llamada} x`
+      : `select to_json(${llamada})::text as j`, vals);
     return [200, JSON.parse(rows[0]?.j ?? 'null'), extra];
   }
 

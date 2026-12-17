@@ -12,10 +12,12 @@ type TabCfg = 'equipo' | 'terminos' | 'org';
 
 export default function Configuracion() {
   usePagina('Configuración');
-  const { org } = useSesion();
+  const { org, adminTotal } = useSesion();
+  // En el espacio de un cliente, su gente no configura términos ni cuentas: eso lo hace el equipo de Wana.
+  const verTerminos = adminTotal || org?.es_plataforma !== false;
   const [params, setParams] = useSearchParams();
   const raw = params.get('tab') ?? 'equipo';
-  const tab: TabCfg = raw === 'terminos' || raw === 'org' ? raw : 'equipo';
+  const tab: TabCfg = (raw === 'terminos' && verTerminos) || raw === 'org' ? raw : 'equipo';
 
   function cambiarTab(next: string) {
     const p = new URLSearchParams(params);
@@ -39,7 +41,7 @@ export default function Configuracion() {
             size="sm"
           >
             <SegmentedControlItem value="equipo" label="Equipo y accesos" />
-            <SegmentedControlItem value="terminos" label="Términos y cuentas" />
+            {verTerminos ? <SegmentedControlItem value="terminos" label="Términos y cuentas" /> : null}
             <SegmentedControlItem value="org" label="Organización" />
           </SegmentedControl>
         </div>

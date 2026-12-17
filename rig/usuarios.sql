@@ -5,6 +5,8 @@
 -- cliente@rig.test   Cliente en presidenciales (sin notas internas)
 -- ajeno@rig.test     otra organización (no debe ver nada de Brújula)
 insert into public.organizaciones (id, nombre, iniciales) values ('otra-org', 'Otra consultora', 'OC') on conflict do nothing;
+-- Brújula hace de espacio de la plataforma (Wana): su admin es admin maestro. otra-org es el espacio de un cliente.
+update public.organizaciones set es_plataforma = true where id = 'brujula';
 -- Campaña vacía, para probar estados sin datos: /c/vacia
 insert into public.campanas (id, org_id, nombre, contienda, titulo_largo, iniciales, ambito, fase, orden) values
   ('vacia', 'brujula', 'Campaña vacía', 'Prueba 2027', 'Campaña vacía de prueba', 'CV', 'Municipales', 'Precampaña', 9) on conflict do nothing;

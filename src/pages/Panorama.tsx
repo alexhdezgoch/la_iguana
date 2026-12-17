@@ -38,7 +38,7 @@ const ESTADO_DOT: Record<string, StatusDotVariant> = {
 export default function Panorama() {
   usePagina('Todas las campañas');
   const { campanas } = useCampanas();
-  const { persona } = useSesion();
+  const { persona, creaCampanas } = useSesion();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [busqueda, setBusqueda] = useState('');
@@ -117,7 +117,7 @@ export default function Panorama() {
   const primera = lista[0] ?? null;
   const conAlertas = lista.find((x) => (x.r?.alertas_abiertas ?? 0) > 0) ?? primera;
   // Misma regla que crear_campana y que el asistente: cualquier persona activa del equipo que no sea externa.
-  const puedeCrear = !!persona && persona.rol_org !== 'externo';
+  const puedeCrear = !!persona && creaCampanas;
   // Enlaces a altas (figura, evento) solo hacia campañas donde la persona puede escribir.
   const editable = (cid: string | null | undefined) => !!cid && !!persona
     && (persona.rol_org === 'admin' || misRoles.datos.some((m) => m.campana_id === cid && (m.rol === 'Administración' || m.rol === 'Análisis')));
