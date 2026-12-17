@@ -16,6 +16,7 @@ interface Estado {
   es_demo: boolean;
   ultima_pedida: string | null;
   ultima_ejecucion: string | null;
+  ultimo_fallo?: boolean;
   ok?: boolean;
   motivo?: 'demo' | 'en_curso' | 'sin_cupo' | 'no_disponible';
 }
@@ -49,10 +50,10 @@ export function BotonActualizar({ campana }: { campana: Campana }) {
   }, [campana.id]);
 
   useEffect(() => { void cargar(); }, [cargar]);
-  // Mientras corre, revisa cada minuto para saber cuándo terminó.
+  // Mientras corre, revisa seguido: así se ve pronto si GitHub rechazó el pedido o si ya terminó.
   useEffect(() => {
     if (!estado?.en_curso) return;
-    const t = window.setInterval(() => void cargar(), 60_000);
+    const t = window.setInterval(() => void cargar(), 20_000);
     return () => window.clearInterval(t);
   }, [estado?.en_curso, cargar]);
   useEffect(() => {
@@ -77,7 +78,7 @@ export function BotonActualizar({ campana }: { campana: Campana }) {
       setEstado(r);
       if (r.ok) {
         setAbierto(false);
-        aviso(`Actualizando ${campana.nombre}. Las menciones nuevas llegan en unos 15 minutos. ${cupo(r)}`);
+        aviso(`Actualizando ${campana.nombre}. Tarda entre 10 y 30 minutos; puedes seguir trabajando. ${cupo(r)}`);
       } else {
         setError(
           r.motivo === 'en_curso' ? 'Ya hay una actualización en curso para esta campaña.'
@@ -100,7 +101,7 @@ export function BotonActualizar({ campana }: { campana: Campana }) {
         aria-expanded={abierto}
         aria-haspopup="dialog"
         onClick={() => { setError(null); setAbierto((v) => !v); }}
-        title={estado.en_curso ? 'Actualizando datos' : `Datos actualizados ${hora(estado.ultima_ejecucion, zona)}`}
+        title={estado.en_curso ? 'Actualizando datos: tarda entre 10 y 30 minutos' : `Datos actualizados ${hora(estado.ultima_ejecucion, zona)}`}
       >
         <span className={estado.en_curso ? 'act-gira' : undefined} style={{ display: 'inline-flex' }}><Icono n="actualizar" /></span>
         {estado.en_curso ? 'Actualizando…' : 'Actualizar'}
@@ -109,9 +110,15 @@ export function BotonActualizar({ campana }: { campana: Campana }) {
         <div className="act-pop" role="dialog" aria-label="Actualizar datos">
           <p className="act-t">Actualizar ahora</p>
           <p className="act-mu">
-            Wana trae noticias y X cada hora, y todas las redes cada 6 horas. Si necesitas lo último de todas las fuentes, pídelo aquí.
+            Wana trae noticias y X cada hora, y todas las redes cada 6 horas. Si necesitas lo último de todas las fuentes, pídelo aquí: tarda entre 10 y 30 minutos.
           </p>
           <p className="act-mu">Última actualización: {hora(estado.ultima_ejecucion, zona)}. {cupo(estado)}</p>
+          {estado.en_curso ? (
+            <p className="act-mu">Hay una actualización en curso desde {hora(estado.ultima_pedida, zona)}. Tarda entre 10 y 30 minutos; el botón vuelve a la normalidad cuando termina.</p>
+          ) : null}
+          {estado.ultimo_fallo && !estado.en_curso && !error ? (
+            <p className="act-err" role="alert">La última actualización no pudo empezar y no contó para tu cupo. Intenta de nuevo; si vuelve a fallar, avísale al equipo de Wana.</p>
+          ) : null}
           {error ? <p className="act-err" role="alert">{error}</p> : null}
           <button
             type="button"
