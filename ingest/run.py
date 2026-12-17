@@ -11,6 +11,7 @@ import argparse
 import concurrent.futures
 import json
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -26,7 +27,7 @@ from .models import CampaignContext, MentionRecord, RunConfig, SpendGuard
 from .narrativas import detect_narrativas
 from .detalles import recompute_detalles
 from .reports import generate_due_reports
-from .rollup import recompute_rollups
+from .rollup import load_rollup, recompute_rollups
 from .supabase_client import SupabaseClient
 
 COLLECTORS: dict[str, Callable[[CampaignContext, RunConfig], list[MentionRecord]]] = {
@@ -160,23 +161,21 @@ def _start_ops_run(
 ) -> str | None:
     if dry_run:
         return None
-    try:
-        rows = sb.insert(
-            "pipeline_runs",
-            {
-                "campana_id": campana_id,
-                "trigger": trigger,
-                "estado": "running",
-                "platforms": platforms,
-                "window_since": since.isoformat(),
-                "window_until": until.isoformat(),
-            },
-            returning=True,
-        )
-        return rows[0].get("id") if rows else None
-    except Exception:
-        # Table may not be migrated yet; never block collection.
-        return None
+    rows = sb.insert(
+        "pipeline_runs",
+        {
+            "campana_id": campana_id,
+            "trigger": trigger,
+            "estado": "running",
+            "platforms": platforms,
+            "window_since": since.isoformat(),
+            "window_until": until.isoformat(),
+        },
+        returning=True,
+    )
+    if not rows or not rows[0].get("id"):
+        raise RuntimeError("Could not start pipeline_runs record")
+    return rows[0]["id"]
 
 
 def _finish_ops_run(
@@ -189,48 +188,173 @@ def _finish_ops_run(
 ) -> None:
     if dry_run or not run_id:
         return
-    errors = _run_errors(summary)
-    estado = "partial" if errors else "completed"
-    try:
-        sb.update(
-            "pipeline_runs",
-            {"id": f"eq.{run_id}"},
+    errors = summary["errors"]
+    post = summary["post"]
+    details = {
+        "collect": summary["collect"],
+        "insert": summary["insert"],
+        "timings_s": summary["timings_s"],
+        "classify": {k: post.get("classify", {}).get(k) for k in (
+            "processed", "updated", "llm_used", "lexicon_used", "llm_requested", "llm_errors", "llm_failed"
+        )},
+    }
+    # Persist aggregate counters only. Do not copy report contents or recipient data.
+    for name in ("rollup", "detalles", "alerts", "reports"):
+        if name in post:
+            details[name] = {k: v for k, v in post[name].items() if isinstance(v, (bool, int, float))}
+    if spend.ledger:
+        cost_rows = [
             {
-                "estado": estado,
-                "received_count": summary.get("insert", {}).get("received", 0),
-                "inserted_count": summary.get("insert", {}).get("inserted", 0),
-                "classified_count": summary.get("post", {}).get("classify", {}).get("processed", 0),
-                "alerts_created": summary.get("post", {}).get("alerts", {}).get("inserted", 0),
-                "reports_created": summary.get("post", {}).get("reports", {}).get("envios_created", 0),
-                "spend_usd": round(spend.spent_usd, 4),
-                "errors": errors,
-                "summary": {
-                    "collect": summary.get("collect", {}),
-                    "insert": summary.get("insert", {}),
-                    # Sentiment method counts: reports disclose how much was labeled by the LLM vs keywords.
-                    "classify": {
-                        k: summary.get("post", {}).get("classify", {}).get(k)
-                        for k in ("processed", "llm_used", "lexicon_used", "llm_requested", "llm_errors", "llm_failed")
-                    },
-                },
-                "finished_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
-        if spend.ledger:
-            cost_rows = [
-                {
-                    "run_id": run_id,
-                    "campana_id": campana_id,
-                    "vendor": item["vendor"],
-                    "usd": item["usd"],
-                    "detail": item.get("detail", ""),
-                    "recorded_at": item["ts"],
-                }
-                for item in spend.ledger
-            ]
+                "run_id": run_id,
+                "campana_id": campana_id,
+                "vendor": item["vendor"],
+                "usd": item["usd"],
+                "detail": item.get("detail", ""),
+                "recorded_at": item["ts"],
+            }
+            for item in spend.ledger
+        ]
+        try:
             sb.insert("cost_events", cost_rows, returning=False)
-    except Exception:
-        pass
+        except Exception as exc:
+            errors["cost_events"] = str(exc) or type(exc).__name__
+
+    patch = {
+        "estado": "failed" if errors else "completed",
+        "received_count": summary["insert"].get("received", 0),
+        "inserted_count": summary["insert"].get("inserted", 0),
+        "classified_count": post.get("classify", {}).get("updated", 0),
+        "alerts_created": post.get("alerts", {}).get("inserted", 0),
+        "reports_created": post.get("reports", {}).get("envios_created", 0),
+        "spend_usd": summary["spend_usd"],
+        "errors": errors,
+        "summary": details,
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+    }
+    filters = {"id": f"eq.{run_id}", "campana_id": f"eq.{campana_id}"}
+    # Repeating the same terminal PATCH is safe even after a lost response.
+    for attempt in range(3):
+        try:
+            if not sb.update("pipeline_runs", filters, patch):
+                raise RuntimeError(f"Run {run_id} was not updated")
+            break
+        except Exception as exc:
+            if attempt < 2:
+                time.sleep(0.25 * (attempt + 1))
+                continue
+            # A bad counter or summary must not strand the button in "running".
+            errors["finalize"] = f"Could not save summary for {run_id}: {exc}"
+            minimal = {
+                "estado": "failed",
+                "errors": {k: str(v).replace("\x00", "")[:400] for k, v in errors.items()},
+                "finished_at": patch["finished_at"],
+            }
+            if not sb.update("pipeline_runs", filters, minimal):
+                raise RuntimeError(f"Could not finalize run {run_id}") from exc
+
+
+def _collect(
+    sb: SupabaseClient, ctx: CampaignContext, platforms: list[str], since: datetime, until: datetime,
+    incremental: bool, max_items: int, dry_run: bool, spend: SpendGuard, summary: dict[str, Any],
+) -> list[MentionRecord]:
+    campana_id = ctx.campana_id
+    collected: list[MentionRecord] = []
+    if len(platforms) > 1:
+        tasks: list[
+            tuple[
+                str,
+                Callable[[CampaignContext, RunConfig], list[MentionRecord]] | None,
+                datetime | None,
+                RunConfig | None,
+            ]
+        ] = []
+        for name in platforms:
+            fn = COLLECTORS.get(name)
+            if not fn:
+                tasks.append((name, None, None, None))
+                continue
+            effective_since = (
+                _platform_since(sb, campana_id, name, since, until)
+                if incremental
+                else since
+            )
+            platform_cfg = RunConfig(
+                campana_id=campana_id,
+                since=effective_since,
+                until=until,
+                max_items_per_query=max_items,
+                dry_run=dry_run,
+                spend=spend,
+            )
+            tasks.append((name, fn, effective_since, platform_cfg))
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(6, len(platforms))
+        ) as executor:
+            submitted: list[
+                tuple[
+                    str,
+                    datetime | None,
+                    concurrent.futures.Future[list[MentionRecord]] | None,
+                ]
+            ] = [
+                (
+                    name,
+                    effective_since,
+                    executor.submit(fn, ctx, platform_cfg)
+                    if fn and platform_cfg
+                    else None,
+                )
+                for name, fn, effective_since, platform_cfg in tasks
+            ]
+            for name, effective_since, future in submitted:
+                if future is None or effective_since is None:
+                    summary["collect"][name] = {"error": f"Unknown platform: {name}"}
+                    continue
+                try:
+                    recs = future.result()
+                    collected.extend(recs)
+                    summary["collect"][name] = {
+                        "count": len(recs),
+                        "since": effective_since.isoformat(),
+                    }
+                except Exception as exc:
+                    summary["collect"][name] = {
+                        "error": str(exc),
+                        "since": effective_since.isoformat(),
+                    }
+    else:
+        for name in platforms:
+            fn = COLLECTORS.get(name)
+            if not fn:
+                summary["collect"][name] = {"error": f"Unknown platform: {name}"}
+                continue
+            effective_since = (
+                _platform_since(sb, campana_id, name, since, until)
+                if incremental
+                else since
+            )
+            platform_cfg = RunConfig(
+                campana_id=campana_id,
+                since=effective_since,
+                until=until,
+                max_items_per_query=max_items,
+                dry_run=dry_run,
+                spend=spend,
+            )
+            try:
+                recs = fn(ctx, platform_cfg)
+                collected.extend(recs)
+                summary["collect"][name] = {
+                    "count": len(recs),
+                    "since": effective_since.isoformat(),
+                }
+            except Exception as exc:
+                summary["collect"][name] = {
+                    "error": str(exc),
+                    "since": effective_since.isoformat(),
+                }
+    return collected
 
 
 def run_pipeline(
@@ -249,7 +373,6 @@ def run_pipeline(
     trigger: str = "cli",
     incremental: bool = True,
 ) -> dict[str, Any]:
-    ctx = sb.load_campaign_context(campana_id)
     spend = SpendGuard(max_usd=max_spend)
     if not dry_run:
         _close_stale_runs(sb, campana_id, datetime.now(timezone.utc))
@@ -264,122 +387,66 @@ def run_pipeline(
         "collect": {},
         "insert": {},
         "post": {},
-        "spend_usd": 0.0,
+        "timings_s": {},
+        "errors": {},
     }
 
-    collected: list[MentionRecord] = []
-    if not skip_collect:
-        if len(platforms) > 1:
-            tasks: list[
-                tuple[
-                    str,
-                    Callable[[CampaignContext, RunConfig], list[MentionRecord]] | None,
-                    datetime | None,
-                    RunConfig | None,
-                ]
-            ] = []
-            for name in platforms:
-                fn = COLLECTORS.get(name)
-                if not fn:
-                    tasks.append((name, None, None, None))
-                    continue
-                effective_since = (
-                    _platform_since(sb, campana_id, name, since, until)
-                    if incremental
-                    else since
-                )
-                platform_cfg = RunConfig(
-                    campana_id=campana_id,
-                    since=effective_since,
-                    until=until,
-                    max_items_per_query=max_items,
-                    dry_run=dry_run,
-                    spend=spend,
-                )
-                tasks.append((name, fn, effective_since, platform_cfg))
+    def timed(step: str, fn: Callable[[], Any]) -> Any:
+        started = time.monotonic()
+        try:
+            return fn()
+        except Exception as exc:
+            summary["errors"][step] = str(exc) or type(exc).__name__
+            raise
+        finally:
+            summary["timings_s"][step] = round(time.monotonic() - started, 3)
 
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=min(6, len(platforms))
-            ) as executor:
-                submitted: list[
-                    tuple[
-                        str,
-                        datetime | None,
-                        concurrent.futures.Future[list[MentionRecord]] | None,
-                    ]
-                ] = [
-                    (
-                        name,
-                        effective_since,
-                        executor.submit(fn, ctx, platform_cfg)
-                        if fn and platform_cfg
-                        else None,
-                    )
-                    for name, fn, effective_since, platform_cfg in tasks
-                ]
-                for name, effective_since, future in submitted:
-                    if future is None or effective_since is None:
-                        summary["collect"][name] = {"error": f"Unknown platform: {name}"}
-                        continue
-                    try:
-                        recs = future.result()
-                        collected.extend(recs)
-                        summary["collect"][name] = {
-                            "count": len(recs),
-                            "since": effective_since.isoformat(),
-                        }
-                    except Exception as exc:
-                        summary["collect"][name] = {
-                            "error": str(exc),
-                            "since": effective_since.isoformat(),
-                        }
-        else:
-            for name in platforms:
-                fn = COLLECTORS.get(name)
-                if not fn:
-                    summary["collect"][name] = {"error": f"Unknown platform: {name}"}
-                    continue
-                effective_since = (
-                    _platform_since(sb, campana_id, name, since, until)
-                    if incremental
-                    else since
-                )
-                platform_cfg = RunConfig(
-                    campana_id=campana_id,
-                    since=effective_since,
-                    until=until,
-                    max_items_per_query=max_items,
-                    dry_run=dry_run,
-                    spend=spend,
-                )
-                try:
-                    recs = fn(ctx, platform_cfg)
-                    collected.extend(recs)
-                    summary["collect"][name] = {
-                        "count": len(recs),
-                        "since": effective_since.isoformat(),
-                    }
-                except Exception as exc:
-                    summary["collect"][name] = {
-                        "error": str(exc),
-                        "since": effective_since.isoformat(),
-                    }
+    post = summary["post"]
+    try:
+        ctx = timed("context", lambda: sb.load_campaign_context(campana_id))
+        if not skip_collect:
+            collected = timed("collect", lambda: _collect(
+                sb, ctx, platforms, since, until, incremental, max_items, dry_run, spend, summary
+            ))
+            summary["insert"] = timed("insert", lambda: sb.insert_new_mentions(
+                campana_id, collected, dry_run=dry_run
+            ))
+        if not skip_post:
+            post["classify"] = timed("classify", lambda: classify_pending_mentions(
+                sb, ctx, dry_run=dry_run, use_llm=use_llm
+            ))
+            if post["classify"].get("update_errors"):
+                raise RuntimeError("Incomplete classification")
+            post["narrativas"] = timed("narrativas", lambda: detect_narrativas(
+                sb, ctx, use_llm=use_llm, dry_run=dry_run
+            ))
+            # Only evaluate alerts and reports after both views of the same totals are saved.
+            now = datetime.now(timezone.utc)
 
-        summary["insert"] = sb.insert_new_mentions(campana_id, collected, dry_run=dry_run)
+            def rollup():
+                groups = load_rollup(sb, ctx, now)
+                post["rollup"] = recompute_rollups(sb, ctx, dry_run=dry_run, now=now, groups=groups)
+                return groups
 
-    if not skip_post:
-        summary["post"]["classify"] = classify_pending_mentions(sb, ctx, dry_run=dry_run, use_llm=use_llm)
-        summary["post"]["narrativas"] = detect_narrativas(sb, ctx, use_llm=use_llm, dry_run=dry_run)
-        summary["post"]["rollup"] = recompute_rollups(sb, ctx, dry_run=dry_run)
-        summary["post"]["detalles"] = recompute_detalles(sb, ctx, dry_run=dry_run)
-        summary["post"]["alerts"] = evaluate_alert_rules(sb, ctx, dry_run=dry_run)
-        summary["post"]["reports"] = generate_due_reports(sb, ctx, send_email=send_email, dry_run=dry_run)
-
-    summary["spend_usd"] = round(spend.spent_usd, 4)
-    summary["spend_ledger"] = spend.ledger
-    summary["errors"] = _run_errors(summary)
-    _annotate(campana_id, summary["errors"])
-    _finish_ops_run(sb, run_id, campana_id, summary, spend, dry_run)
+            groups = timed("rollup", rollup)
+            post["detalles"] = timed("detalles", lambda: recompute_detalles(
+                sb, ctx, dry_run=dry_run, now=now, groups=groups
+            ))
+            post["alerts"] = timed("alerts", lambda: evaluate_alert_rules(sb, ctx, dry_run=dry_run))
+            post["reports"] = timed("reports", lambda: generate_due_reports(
+                sb, ctx, send_email=send_email, dry_run=dry_run
+            ))
+    except Exception as exc:
+        if not summary["errors"]:
+            summary["errors"]["runner"] = str(exc) or type(exc).__name__
+    finally:
+        summary["spend_usd"] = round(spend.spent_usd, 4)
+        summary["spend_ledger"] = spend.ledger
+        summary["errors"].update(_run_errors(summary))
+        try:
+            _finish_ops_run(sb, run_id, campana_id, summary, spend, dry_run)
+        finally:
+            _annotate(campana_id, summary["errors"])
     return summary
 
 
@@ -447,50 +514,36 @@ def main(argv: list[str] | None = None) -> int:
     if run_all:
         camp_rows = sb.select("campanas", {"es_demo": "eq.false"}, select="id")
         campaign_ids = [r["id"] for r in camp_rows if r.get("id")]
-        results = []
-        for cid in campaign_ids:
-            try:
-                results.append(
-                    run_pipeline(
-                        sb=sb,
-                        campana_id=cid,
-                        platforms=platforms,
-                        since=since,
-                        until=until,
-                        max_spend=args.max_spend,
-                        max_items=args.max_items,
-                        dry_run=args.dry_run,
-                        use_llm=args.use_llm,
-                        send_email=args.send_email,
-                        skip_collect=args.skip_collect,
-                        skip_post=args.skip_post,
-                        trigger=args.trigger,
-                        incremental=not args.no_incremental,
-                    )
-                )
-            except Exception as exc:
-                results.append({"campana_id": cid, "error": str(exc)})
-        print(json.dumps({"campaigns": campaign_ids, "results": results}, indent=2, ensure_ascii=False))
-        return 0
-
-    result = run_pipeline(
-        sb=sb,
-        campana_id=args.campaign,
-        platforms=platforms,
-        since=since,
-        until=until,
-        max_spend=args.max_spend,
-        max_items=args.max_items,
-        dry_run=args.dry_run,
-        use_llm=args.use_llm,
-        send_email=args.send_email,
-        skip_collect=args.skip_collect,
-        skip_post=args.skip_post,
-        trigger=args.trigger,
-        incremental=not args.no_incremental,
-    )
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0
+    else:
+        campaign_ids = [args.campaign]
+    results = []
+    for cid in campaign_ids:
+        try:
+            result = run_pipeline(
+                sb=sb,
+                campana_id=cid,
+                platforms=platforms,
+                since=since,
+                until=until,
+                max_spend=args.max_spend,
+                max_items=args.max_items,
+                dry_run=args.dry_run,
+                use_llm=args.use_llm,
+                send_email=args.send_email,
+                skip_collect=args.skip_collect,
+                skip_post=args.skip_post,
+                trigger=args.trigger,
+                incremental=not args.no_incremental,
+            )
+        except Exception as exc:
+            # A persistence failure must be visible even when we cannot record it in Postgres.
+            errors = {"runner": str(exc) or type(exc).__name__}
+            _annotate(cid, errors)
+            result = {"campana_id": cid, "errors": errors}
+        results.append(result)
+    output = {"campaigns": campaign_ids, "results": results} if run_all else results[0]
+    print(json.dumps(output, indent=2, ensure_ascii=False))
+    return int(any(result["errors"] for result in results))
 
 
 if __name__ == "__main__":

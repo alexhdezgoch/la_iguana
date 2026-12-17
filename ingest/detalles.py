@@ -9,11 +9,11 @@ breakdown stays empty so the screens say "Sin datos" instead of showing invented
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from .models import CampaignContext
-from .rollup import _effective_sentiment, _is_media_mention
+from .rollup import load_rollup
 from .supabase_client import SupabaseClient
 
 MAX_MEDIOS = 8
@@ -39,49 +39,26 @@ def recompute_detalles(
     period_days: int = 30,
     dry_run: bool = False,
     now: datetime | None = None,
+    groups: dict | None = None,
 ) -> dict[str, Any]:
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    since = ref_now - timedelta(days=period_days)
-    mentions = sb.select_all(
-        "menciones",
-        {
-            "campana_id": f"eq.{ctx.campana_id}",
-            "estado": "eq.Procesada",
-            "publicada_en": f"gte.{since.isoformat()}",
-        },
-        select="id,canal,fuente,fuente_tipo,sentimiento,sentimiento_manual,figura_id,tema_id",
-    )
-    mf_rows = sb.select_all(
-        "mencion_figuras",
-        {"campana_id": f"eq.{ctx.campana_id}"},
-        select="mencion_id,figura_id,sentimiento,sentimiento_manual",
-    )
-    mf_by_mention: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for mf in mf_rows:
-        if mf.get("mencion_id") and mf.get("figura_id"):
-            mf_by_mention[mf["mencion_id"]].append(mf)
+    if groups is None:
+        groups = load_rollup(sb, ctx, ref_now, period_days)
 
     canales_fig: dict[str, Counter] = defaultdict(Counter)
     tono_medios: dict[str, Counter] = defaultdict(Counter)
     notas_por_medio: dict[str, Counter] = defaultdict(Counter)
     canales_tema: dict[str, Counter] = defaultdict(Counter)
 
-    for m in mentions:
-        canal = m.get("canal") or "Otro"
-        es_medio = _is_media_mention(m)
-        sent = _effective_sentiment(m)
-        if m.get("tema_id"):
-            canales_tema[m["tema_id"]]["__medio__" if es_medio else canal] += 1
-        atribuciones: dict[str, str] = {}
-        for mf in mf_by_mention.get(m.get("id") or "", []):
-            atribuciones.setdefault(mf["figura_id"], _effective_sentiment(mf, fallback=sent))
-        if not atribuciones and m.get("figura_id"):
-            atribuciones[m["figura_id"]] = sent
-        for fid, fsent in atribuciones.items():
-            canales_fig[fid][canal] += 1
-            if es_medio:
-                tono_medios[fid][fsent] += 1
-                notas_por_medio[fid][m.get("fuente") or canal] += 1
+    for row in groups["menciones"]:
+        if row["tema_id"]:
+            canales_tema[row["tema_id"]]["__medio__" if row["medio"] else row["canal"]] += row["n"]
+    for row in groups["figuras"]:
+        canales_fig[row["fid"]][row["canal"]] += row["n"]
+        if row["medio"]:
+            tono_medios[row["fid"]][row["sent"]] += row["n"]
+    for row in groups["medios"]:
+        notas_por_medio[row["fid"]][row["fuente"]] += row["n"]
 
     figura_ids = {f["id"] for f in ctx.figuras if f.get("id")} | set(canales_fig)
     tema_ids = {t["id"] for t in ctx.temas if t.get("id")} | set(canales_tema)
@@ -124,7 +101,7 @@ def recompute_detalles(
 
     return {
         "campana_id": ctx.campana_id,
-        "mentions": len(mentions),
+        "mentions": sum(r["n"] for r in groups["menciones"]),
         "figuras": figuras_actualizadas,
         "temas": temas_actualizados,
         "dry_run": dry_run,
@@ -136,15 +113,17 @@ if __name__ == "__main__":
         def __init__(self) -> None:
             self.updates: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-        def select_all(self, table: str, params: dict[str, str] | None = None, **_: Any) -> list[dict[str, Any]]:
-            if table == "menciones":
-                return [
-                    {"id": "a", "canal": "X", "sentimiento": "Desfavorable", "figura_id": "f1", "tema_id": "t1"},
-                    {"id": "b", "canal": "X", "sentimiento": "Favorable", "figura_id": "f1", "tema_id": "t1"},
-                    {"id": "c", "canal": "Medio digital", "fuente": "El Pitazo", "sentimiento": "Neutral", "figura_id": "f1", "tema_id": "t1"},
-                    {"id": "d", "canal": "Instagram", "sentimiento": "Neutral", "figura_id": None},
-                ]
-            return [{"mencion_id": "d", "figura_id": "f2", "sentimiento": "Favorable"}]
+        def rpc(self, name, args):
+            return {
+                "menciones": [dict(canal="X", medio=False, tema_id="t1", n=2),
+                              dict(canal="Medio digital", medio=True, tema_id="t1", n=1),
+                              dict(canal="Instagram", medio=False, tema_id=None, n=1)],
+                "figuras": [dict(fid="f1", canal="X", medio=False, n=2),
+                            dict(fid="f1", canal="Medio digital", medio=True, sent="Neutral", n=1),
+                            dict(fid="f2", canal="Instagram", medio=False, n=1)],
+                "medios": [dict(fid="f1", fuente="El Pitazo", n=1)],
+                "eventos": [], "participantes": [],
+            }
 
         def update(self, table: str, filters: dict[str, str], patch: dict[str, Any]) -> list[dict[str, Any]]:
             self.updates.append((table, filters, patch))

@@ -71,6 +71,21 @@ class SupabaseClient:
         res = self._request("GET", table, params=params)
         return res if isinstance(res, list) else []
 
+    def pending_mentions(self, campana_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+        """Walk the (campana_id, estado, id) index before classification changes estado."""
+        params = {"campana_id": f"eq.{campana_id}", "estado": "eq.Por procesar", "order": "id.asc"}
+        rows: list[dict[str, Any]] = []
+        while not limit or len(rows) < limit:
+            size = min(1000, limit - len(rows)) if limit else 1000
+            page = self.select("menciones", params, limit=size)
+            if not page:
+                break
+            rows.extend(page)
+            if len(page) < size:
+                break
+            params["id"] = f"gt.{page[-1]['id']}"
+        return rows
+
     def select_all(
         self,
         table: str,
