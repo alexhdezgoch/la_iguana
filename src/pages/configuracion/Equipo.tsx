@@ -5,6 +5,7 @@ import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { db } from '../../lib/db';
+import { supabase } from '../../lib/supabase';
 import { corto, iniciales } from '../../lib/formato';
 import { useConsulta, useTabla } from '../../lib/hooks';
 import type { MiembroCampana, Persona, RolCampana } from '../../lib/tipos';
@@ -58,6 +59,7 @@ export function Equipo() {
   const [rolCampanaInicial, setRolCampanaInicial] = useState<RolCampana>('Análisis');
   const [errorForm, setErrorForm] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
+  const [enlace, setEnlace] = useState<{ nombre: string; email: string; url: string; tipo: string } | null>(null);
 
   const campanasPorId = useMemo(
     () => new Map(campanas.map((c) => [c.id, c])),
@@ -160,6 +162,28 @@ export function Equipo() {
     try {
       await db.cambiar<Persona>('personas', p.id, { activa: siguiente });
       aviso(siguiente ? `${p.nombre} fue reactivada.` : `${p.nombre} fue desactivada.`);
+    } catch (err) {
+      aviso(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOcupado(null);
+    }
+  }
+
+  /** Enlace de acceso para pegar en un correo propio: crea la cuenta (o permite una contraseña nueva) al abrirlo. */
+  async function generarEnlace(p: PersonaEquipo) {
+    if (!esAdmin) return;
+    setOcupado(`enlace-${p.id}`);
+    try {
+      const { data } = await supabase.auth.getSession();
+      const r = await fetch('/api/acceso', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${data.session?.access_token ?? ''}` },
+        body: JSON.stringify({ persona_id: p.id }),
+      });
+      const cuerpo = (await r.json().catch(() => ({}))) as { enlace?: string; tipo?: string; email?: string; error?: string };
+      if (!r.ok || !cuerpo.enlace) throw new Error(cuerpo.error ?? `No se pudo generar el enlace (${r.status}).`);
+      setEnlace({ nombre: p.nombre, email: cuerpo.email ?? p.email ?? '', url: cuerpo.enlace, tipo: cuerpo.tipo ?? 'invite' });
+      try { await navigator.clipboard.writeText(cuerpo.enlace); aviso(`Enlace de ${p.nombre} copiado. Pégalo en tu correo.`); } catch { aviso('Enlace listo: cópialo del recuadro.'); }
     } catch (err) {
       aviso(err instanceof Error ? err.message : String(err));
     } finally {
@@ -335,7 +359,7 @@ export function Equipo() {
           </div>
 
           <p className="cfg-note">
-            Cuando la persona confirme su cuenta con este correo, su acceso se vinculará automáticamente.
+            Después de guardarla, usa "Copiar enlace de acceso" en su fila y pégalo en tu correo: al abrirlo crea su contraseña y entra.
             {rolOrg === 'admin' ? ' Las cuentas con rol de administración acceden a todas las campañas de la organización.' : ''}
           </p>
 
@@ -369,6 +393,21 @@ export function Equipo() {
             />
           </div>
         </form>
+      ) : null}
+
+      {enlace ? (
+        <div className="cfg-form" role="status" aria-label="Enlace de acceso">
+          <p className="cfg-cell-strong" style={{ margin: 0 }}>Enlace de acceso para {enlace.nombre} ({enlace.email})</p>
+          <input className="cfg-enlace" readOnly value={enlace.url} onFocus={(e) => e.currentTarget.select()} aria-label="Enlace de acceso" />
+          <p className="cfg-note" style={{ margin: 0 }}>
+            Pégalo en tu correo. Al abrirlo, {enlace.nombre} {enlace.tipo === 'invite' ? 'crea su contraseña y entra directo a sus campañas' : 'pone una contraseña nueva y entra'}.
+            Sirve una sola vez y vence en 24 horas; si vence, genera otro aquí. Después entra en {window.location.origin} con su correo y contraseña.
+          </p>
+          <div className="cfg-form-acts">
+            <Button type="button" variant="secondary" size="sm" label="Copiar enlace" onClick={() => { void navigator.clipboard.writeText(enlace.url).then(() => aviso('Enlace copiado.'), () => aviso('Selecciona el enlace y cópialo.')); }} />
+            <Button type="button" variant="ghost" size="sm" label="Cerrar" onClick={() => setEnlace(null)} />
+          </div>
+        </div>
       ) : null}
 
       {personas.error ? (
@@ -524,6 +563,16 @@ export function Equipo() {
                     {esAdmin ? (
                       <td className="r">
                         <div className="cfg-acts">
+                          {!esYo && p.activa && p.email ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              label={cuentaActiva ? 'Enlace para nueva contraseña' : 'Copiar enlace de acceso'}
+                              isLoading={ocupado === `enlace-${p.id}`}
+                              isDisabled={!!ocupado}
+                              onClick={() => void generarEnlace(p)}
+                            />
+                          ) : null}
                           {!esYo ? (
                             <Button
                               variant="ghost"

@@ -4,7 +4,7 @@ import { ProveedorAcciones } from './shell/Acciones';
 import { ProveedorCampanas, ProveedorPagina, useCampana } from './shell/Campana';
 import { Layout } from './shell/Layout';
 import { ProveedorSesion, useSesion } from './shell/Sesion';
-import Login, { SinAcceso } from './pages/Login';
+import Login, { CrearClave, SinAcceso } from './pages/Login';
 import { sinConfigurar } from './lib/supabase';
 
 const Panorama = lazy(() => import('./pages/Panorama'));
@@ -32,10 +32,11 @@ function Seccion({ nombre, children }: { nombre: SeccionCompacta; children: Reac
 }
 
 function Consola() {
-  const { cargando, usuario, org } = useSesion();
+  const { cargando, usuario, org, debeCrearClave } = useSesion();
   if (sinConfigurar) return <div className="acceso"><div className="card"><h2>Falta configurar Supabase</h2><p className="sm">Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY.</p></div></div>;
   if (cargando) return <div className="acceso"><div className="cargando">Cargando…</div></div>;
   if (!usuario) return <Login />;
+  if (debeCrearClave) return <CrearClave />;
   if (!org) return <SinAcceso />;
   return (
     <ProveedorCampanas>

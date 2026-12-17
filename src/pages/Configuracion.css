@@ -280,3 +280,13 @@
     padding-right: 14px;
   }
 }
+
+.pg-cfg .cfg-enlace {
+  width: 100%;
+  font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg2, #f6f7f5);
+  color: var(--ink);
+}
