@@ -32,7 +32,9 @@ function Seccion({ nombre, children }: { nombre: SeccionCompacta; children: Reac
 }
 
 function Consola() {
-  const { cargando, usuario, org, debeCrearClave } = useSesion();
+  const { cargando, usuario, org, persona, debeCrearClave } = useSesion();
+  // Clientes e invitados externos no administran la organización ni crean campañas.
+  const interno = persona?.rol_org !== 'externo';
   if (sinConfigurar) return <div className="acceso"><div className="card"><h2>Falta configurar Supabase</h2><p className="sm">Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY.</p></div></div>;
   if (cargando) return <div className="acceso"><div className="cargando">Cargando…</div></div>;
   if (!usuario) return <Login />;
@@ -45,8 +47,8 @@ function Consola() {
           <Routes>
             <Route element={<Layout />}>
               <Route index element={<Panorama />} />
-              <Route path="nueva-campana" element={<NuevaCampana />} />
-              <Route path="configuracion" element={<Configuracion />} />
+              <Route path="nueva-campana" element={interno ? <NuevaCampana /> : <Navigate to="/" replace />} />
+              <Route path="configuracion" element={interno ? <Configuracion /> : <Navigate to="/" replace />} />
               <Route path="c/:campanaId">
                 <Route index element={<Seccion nombre="resumen"><Resumen /></Seccion>} />
                 <Route path="figuras" element={<Seccion nombre="figuras"><Figuras /></Seccion>} />
