@@ -5,6 +5,7 @@ import { useAcciones } from './Acciones';
 import { hoyDe, useCampanaOpcional, useCampanas, usePaginaActual } from './Campana';
 import { Icono, Logo, type NombreIcono } from './Iconos';
 import { useSesion } from './Sesion';
+import { BotonAyuda, ProveedorRecorrido } from './recorrido/Recorrido';
 import { useTabla } from '../lib/hooks';
 import { diasEntre } from '../lib/formato';
 import type { Campana, CampanaResumen } from '../lib/tipos';
@@ -125,6 +126,7 @@ export function Layout() {
   const faltaCampana = !!campanaId && !actual;
 
   return (
+    <ProveedorRecorrido listo={!cargando && !error && !faltaCampana}>
     <div className="app">
       {menuAbierto ? <div className="side-backdrop" aria-hidden="true" onClick={() => setMenuAbierto(false)} /> : null}
       <nav className={'side' + (menuAbierto ? ' open' : '')} aria-label="Navegación">
@@ -197,9 +199,10 @@ export function Layout() {
               <Badge variant="warning" label="Demo · escenario hipotético" />
             </span>
           ) : <span className="sp" />}
+          <BotonAyuda />
           <button type="button" className="btn bg" data-periodo="" onClick={(e) => abrirPeriodo(e.currentTarget)}><Icono n="eventos" />{periodo}</button>
           {destino ? (
-            <Link className="btn bg bi" to={`${base}/alertas`} aria-label={`Alertas, ${abiertas} abiertas`}>
+            <Link className="btn bg bi" data-tour="campana" to={`${base}/alertas`} aria-label={`Alertas, ${abiertas} abiertas`}>
               <Icono n="alertas" />{abiertas ? <span className="dotn" /> : null}
             </Link>
           ) : null}
@@ -218,5 +221,6 @@ export function Layout() {
         )}
       </div>
     </div>
+    </ProveedorRecorrido>
   );
 }
