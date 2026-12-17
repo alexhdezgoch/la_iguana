@@ -4,7 +4,8 @@ on:
   schedule:
     # Backup only. GitHub's scheduler is best-effort: with "0 */6" this repo got ~1.5 runs a day
     # (Dec 10-14) and with "17 */6" it got 1 in 25 hours (Dec 14-15). The real clock is pg_cron in
-    # Supabase (supabase/migrations/950_disparar_ingesta.sql), which calls workflow_dispatch.
+    # Supabase (supabase/migrations/970_ingesta_horaria.sql): every hour news + X, every 6 hours all
+    # platforms, plus "Actualizar ahora" from the app (trigger 'demanda', one campaign, 2 a day).
     - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
@@ -37,7 +38,7 @@ on:
         type: boolean
         default: true
       trigger:
-        description: "Recorded in pipeline_runs: 'manual', or 'schedule' when pg_cron dispatches"
+        description: "Recorded in pipeline_runs: 'manual', 'schedule' (pg_cron clock) or 'demanda' (Actualizar ahora in the app)"
         required: false
         default: "manual"
 
@@ -83,6 +84,8 @@ jobs:
           PLATFORMS="${{ github.event.inputs.platforms || 'news,x,instagram,tiktok,youtube,facebook' }}"
           HOURS="${{ github.event.inputs.hours || '24' }}"
           MAX_SPEND="${{ github.event.inputs.max_spend || '5.0' }}"
+          TRIGGER="${{ github.event_name == 'schedule' && 'schedule' || github.event.inputs.trigger || 'manual' }}"
+          case "$TRIGGER" in schedule|demanda|manual) ;; *) TRIGGER="manual" ;; esac
           FLAGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             FLAGS="$FLAGS --dry-run"
@@ -102,5 +105,5 @@ jobs:
             --hours "$HOURS" \
             --max-items 0 \
             --max-spend "$MAX_SPEND" \
-            --trigger "${{ github.event_name == 'schedule' && 'schedule' || github.event.inputs.trigger == 'schedule' && 'schedule' || 'manual' }}" \
+            --trigger "$TRIGGER" \
             $FLAGS

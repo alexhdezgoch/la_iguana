@@ -84,6 +84,11 @@ export const INTRO: Paso[] = [
     en: '.top [data-periodo]',
   },
   {
+    titulo: 'Actualizar',
+    texto: 'Wana trae noticias y X cada hora, y todas las redes cada 6 horas. Si necesitas lo último de todas las fuentes ya, pídelo aquí: tienes 2 por día.',
+    en: '.top .act > button',
+  },
+  {
     titulo: 'Alertas abiertas',
     texto: 'El punto rojo en la campana significa que hay algo que revisar.',
     en: '.top [data-tour="campana"]',
