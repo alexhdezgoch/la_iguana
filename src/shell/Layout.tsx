@@ -6,6 +6,7 @@ import { hoyDe, useCampanaOpcional, useCampanas, usePaginaActual } from './Campa
 import { Icono, Logo, type NombreIcono } from './Iconos';
 import { useSesion } from './Sesion';
 import { BotonAyuda, ProveedorRecorrido } from './recorrido/Recorrido';
+import { BotonActualizar } from './Actualizar';
 import { useTabla } from '../lib/hooks';
 import { diasEntre } from '../lib/formato';
 import type { Campana, CampanaResumen, Espacio, Organizacion } from '../lib/tipos';
@@ -249,6 +250,7 @@ export function Layout() {
             </span>
           ) : <span className="sp" />}
           <BotonAyuda />
+          {actual ? <BotonActualizar key={actual.id} campana={actual} /> : null}
           <button type="button" className="btn bg" data-periodo="" onClick={(e) => abrirPeriodo(e.currentTarget)}><Icono n="eventos" />{periodo}</button>
           {destino ? (
             <Link className="btn bg bi" data-tour="campana" to={`${base}/alertas`} aria-label={`Alertas, ${abiertas} abiertas`}>

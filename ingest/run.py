@@ -426,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--send-email", action="store_true", help="Send due reports via Resend.")
     parser.add_argument("--skip-collect", action="store_true", help="Skip collection; run post-processors only.")
     parser.add_argument("--skip-post", action="store_true", help="Skip classify/rollup/alerts/reports.")
-    parser.add_argument("--trigger", default="cli", choices=["cli", "schedule", "manual", "api"], help="Run trigger source.")
+    parser.add_argument("--trigger", default="cli", choices=["cli", "schedule", "manual", "api", "demanda"], help="Run trigger source.")
     args = parser.parse_args(argv)
 
     if args.selftest:
