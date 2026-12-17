@@ -46,12 +46,13 @@ export default function Reportes() {
   const cid = campana.id;
   const hoy = hoyDe(campana);
   const zona = campana.zona_horaria;
-  const { puedeEditar } = useRol();
+  const { puedeEditar, esCliente } = useRol();
   const { persona } = useSesion();
   const { aviso, abrirDescarga } = useAcciones();
   const [params, setParams] = useSearchParams();
   const rawTab = params.get('tab') ?? 'prog';
-  const tab = rawTab === 'hist' || rawTab === 'plant' ? rawTab : 'prog';
+  // El cliente solo ve los reportes que ya se le entregaron (aprobados): la programación, destinatarios y plantillas son del equipo.
+  const tab = esCliente ? 'hist' : rawTab === 'hist' || rawTab === 'plant' ? rawTab : 'prog';
   const ver = params.get('ver');
   const envioId = params.get('envio');
   const fTipo = params.get('ftipo') ?? 'todos';
@@ -189,14 +190,14 @@ export default function Reportes() {
           <div className="rep-bar-left">
             <h1 className="rep-h1">Reportes</h1>
             <span className="rep-pulse" title={sub}>
-              <b>{activosCount}</b> {activosCount === 1 ? 'activo' : 'activos'}
-              <span className="rep-dot-sep">·</span>
+              {esCliente ? null : <><b>{activosCount}</b> {activosCount === 1 ? 'activo' : 'activos'}
+              <span className="rep-dot-sep">·</span></>}
               <b>{envios.datos.length}</b> {envios.datos.length === 1 ? 'envío' : 'envíos'}
             </span>
           </div>
 
           <div className="rep-bar-right">
-            <SegmentedControl
+            {esCliente ? null : <SegmentedControl
               value={tab}
               onChange={(v) => ir({ tab: v === 'prog' ? null : v })}
               label="Secciones de reportes"
@@ -205,7 +206,7 @@ export default function Reportes() {
               <SegmentedControlItem value="prog" label={`Programados · ${reportes.datos.length}`} />
               <SegmentedControlItem value="hist" label={`Historial · ${envios.datos.length}`} />
               <SegmentedControlItem value="plant" label={`Plantillas · ${plantillas.datos.length}`} />
-            </SegmentedControl>
+            </SegmentedControl>}
 
             {vacia ? null : (
               <Button variant="secondary" size="sm" label="Descargar ahora" onClick={() => abrirDescarga()} />
@@ -660,7 +661,7 @@ export default function Reportes() {
           </div>
         ) : null}
 
-        {!puedeEditar ? (
+        {!puedeEditar && !esCliente ? (
           <p className="rep-role-note">Tu rol en esta campaña permite ver y descargar reportes, no programarlos ni enviarlos.</p>
         ) : null}
       </main>
