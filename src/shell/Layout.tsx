@@ -8,7 +8,7 @@ import { useSesion } from './Sesion';
 import { BotonAyuda, ProveedorRecorrido } from './recorrido/Recorrido';
 import { useTabla } from '../lib/hooks';
 import { diasEntre } from '../lib/formato';
-import type { Campana, CampanaResumen } from '../lib/tipos';
+import type { Campana, CampanaResumen, Espacio, Organizacion } from '../lib/tipos';
 
 function pieCampana(c: Campana): string {
   const ambito = c.ambito ?? c.contienda ?? '';
@@ -86,12 +86,59 @@ function Item({ a, icono, children, fin, cuenta }: { a: string; icono: NombreIco
   );
 }
 
+/** Cambia de espacio (la organización de Wana o la de un cliente). Solo aparece si la cuenta entra a más de uno. */
+function SelectorEspacio({ org, espacios, cambiar }: { org: Organizacion | null; espacios: Espacio[]; cambiar: (id: string) => Promise<void> }) {
+  const [abierto, setAbierto] = useState(false);
+  const [cambiando, setCambiando] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!abierto) return;
+    const fuera = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setAbierto(false); };
+    const tecla = (e: KeyboardEvent) => { if (e.key === 'Escape') setAbierto(false); };
+    document.addEventListener('mousedown', fuera);
+    document.addEventListener('keydown', tecla);
+    return () => { document.removeEventListener('mousedown', fuera); document.removeEventListener('keydown', tecla); };
+  }, [abierto]);
+  async function elegir(id: string) {
+    if (id === org?.id) { setAbierto(false); return; }
+    setCambiando(id); setError(null);
+    try { await cambiar(id); } catch (e) { setError(e instanceof Error ? e.message : String(e)); setCambiando(null); }
+  }
+  return (
+    <details className="swd espacio-sw" ref={ref} open={abierto} onToggle={(e) => setAbierto((e.target as HTMLDetailsElement).open)} data-recorrido="espacio">
+      <summary className="sw" aria-label="Cambiar de espacio" onClick={(e) => { e.preventDefault(); setAbierto((v) => !v); }}>
+        <span className="sw-b alt">{org?.iniciales ?? '··'}</span>
+        <span className="sw-t">
+          <span className="sm b">{org?.nombre ?? 'Espacio'}</span>
+          <span className="mu">{org?.es_plataforma ? 'Espacio de Wana' : 'Espacio del cliente'}</span>
+        </span>
+        <Icono n="selector" />
+      </summary>
+      <div className="swm">
+        <span className="swh">Espacios</span>
+        {espacios.map((e) => {
+          const cur = e.id === org?.id;
+          return (
+            <button key={e.id} type="button" className={'swi' + (cur ? ' cur' : '')} aria-current={cur ? 'true' : undefined} disabled={!!cambiando} onClick={() => void elegir(e.id)}>
+              <span className={'sw-b' + (cur ? '' : ' alt')}>{e.iniciales ?? e.nombre.slice(0, 2).toUpperCase()}</span>
+              <span className="sw-t"><span className="sm b">{e.nombre}</span><span className="mu">{cambiando === e.id ? 'Entrando…' : e.es_plataforma ? 'Wana' : 'Cliente'}</span></span>
+              {cur ? <Icono n="ok" g={2} /> : null}
+            </button>
+          );
+        })}
+        {error ? <span className="mu" role="alert" style={{ padding: '6px 10px' }}>{error}</span> : null}
+      </div>
+    </details>
+  );
+}
+
 export function Layout() {
   const { campanaId } = useParams();
   const loc = useLocation();
   const { campanas, resumenes, cargando, error } = useCampanas();
   const actual = useCampanaOpcional();
-  const { org, usuario, persona, salir } = useSesion();
+  const { org, usuario, persona, salir, espacios, adminPlataforma, creaCampanas, cambiarEspacio } = useSesion();
   const { titulo, migas } = usePaginaActual();
   const { abrirBuscador, abrirPeriodo, periodo } = useAcciones();
   const [menuAbierto, setMenuAbierto] = useState(false);
@@ -136,7 +183,8 @@ export function Layout() {
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
           </button>
         </div>
-        <Selector actual={actual} campanas={campanas} resumenes={resumenes} puedeCrear={!!persona && persona.rol_org !== 'externo'} />
+        {espacios.length > 1 ? <SelectorEspacio org={org} espacios={espacios} cambiar={cambiarEspacio} /> : null}
+        <Selector actual={actual} campanas={campanas} resumenes={resumenes} puedeCrear={!!persona && creaCampanas} />
         <button type="button" className="find" onClick={() => { setMenuAbierto(false); abrirBuscador(); }}><Icono n="buscar" />Buscar<span className="kbd">Ctrl K</span></button>
         {destino ? (
           <>
@@ -154,6 +202,7 @@ export function Layout() {
         {persona && persona.rol_org !== 'externo' ? (
           <>
             <div className="grp">Organización</div>
+            {adminPlataforma ? <Item a="/espacios" icono="cuadricula">Espacios de clientes</Item> : null}
             <Item a="/configuracion" icono="selector">Configuración</Item>
           </>
         ) : null}

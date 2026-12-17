@@ -20,7 +20,7 @@ type EstadoGuardado = 'inicial' | 'guardando' | 'guardado' | 'error';
 
 export default function NuevaCampana() {
   usePagina('Nueva campaña');
-  const { persona, org } = useSesion();
+  const { persona, org, creaCampanas } = useSesion();
   const { campanas } = useCampanas();
   const { aviso } = useAcciones();
   const navegar = useNavigate();
@@ -205,7 +205,7 @@ export default function NuevaCampana() {
   // ---------- quién puede crear ----------
   // Misma regla que crear_campana (850_funciones.sql), Panorama y el buscador: cualquier persona activa del equipo
   // que no sea externa (cliente o invitada) puede crear una campaña, y queda en ella como Administración.
-  const puedeCrear = !!persona && persona.rol_org !== 'externo';
+  const puedeCrear = !!persona && creaCampanas;
 
   if (!puedeCrear) {
     return (

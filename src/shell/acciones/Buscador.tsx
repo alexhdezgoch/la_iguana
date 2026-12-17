@@ -57,7 +57,7 @@ function etiqueta(c: Campana): string {
 export function Buscador({ cerrar }: { panel: Panel; cerrar: () => void }) {
   const navegar = useNavigate();
   const { campanas, resumenes } = useCampanas();
-  const { persona } = useSesion();
+  const { persona, creaCampanas } = useSesion();
   const { abrirAgregarUrl, abrirDescarga, abrirPeriodo, periodo } = useAcciones();
   const actual = useCampanaDeRuta();
   const destino = actual ?? campanas[0] ?? null;
@@ -101,7 +101,7 @@ export function Buscador({ cerrar }: { panel: Panel; cerrar: () => void }) {
       ];
       nav.forEach(([r, t, s, p]) => add({ clave: 'ir:' + t, grupo: 'Ir a', peso: 0, titulo: t, sub: s + sufijo, icono: ir, a: base + r, palabras: p }));
     }
-    if (persona && persona.rol_org !== 'externo') {
+    if (persona && creaCampanas) {
       add({ clave: 'ir:nueva', grupo: 'Ir a', peso: 0, titulo: 'Nueva campaña', sub: 'Abrir un espacio nuevo', icono: ir, a: '/nueva-campana', palabras: 'crear campana' });
     }
 
@@ -171,7 +171,7 @@ export function Buscador({ cerrar }: { panel: Panel; cerrar: () => void }) {
       icono: <Icono d={I_LAY} t={14} />, a: '/', palabras: 'campana panorama',
     });
     return L;
-  }, [campanas, resumenes, actual, destino, persona, figuras.datos, eventos.datos, temas.datos, narrativas.datos, puedeEditar, periodo, abrirAgregarUrl, abrirDescarga, abrirPeriodo]);
+  }, [campanas, resumenes, actual, destino, persona, creaCampanas, figuras.datos, eventos.datos, temas.datos, narrativas.datos, puedeEditar, periodo, abrirAgregarUrl, abrirDescarga, abrirPeriodo]);
 
   const [texto, setTexto] = useState('');
   const [idx, setIdx] = useState(0);
